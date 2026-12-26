@@ -269,6 +269,9 @@ def _alignments(project, indices):
 
 def verify_versions(db, progress=quiet):
     """Check immutable snapshots without treating current working labels as the old review."""
+    from .study_log import load
+    investigation = load(db)
+    count = 0
     settings = dict(db.execute("SELECT key,value FROM settings"))
     total = db.execute("SELECT count(*) FROM releases").fetchone()[0]
     first = previous = None
@@ -281,6 +284,11 @@ def verify_versions(db, progress=quiet):
         title(v["name"])
         timestamp(v["created"])
         require(v["project"]["id"] == settings["id"], "다른 프로젝트의 판본이 연결됐습니다.")
+        history_rows = v.get("study", [])
+        require(type(history_rows) is list and count <= len(history_rows)
+                and same(history_rows, investigation.rows[:len(history_rows)]),
+                "판본의 조사 원장과 현재 이력 연결이 다릅니다.")
+        count = len(history_rows)
         if i == 1:
             # A restored archive can start part-way through the original history.
             first = v["id"]
@@ -297,6 +305,10 @@ def verify_versions(db, progress=quiet):
         owners = {r["id"]: r["asset"] for r in v["tables"]["annotations"]}
         assets = {r["id"] for r in v["tables"]["assets"]}
         groups, splits = v["groups"], v["assignment"]
+        for item in history_rows:
+            require(item["asset"] in assets, "판본에 없는 영상의 조사 기록입니다.")
+            if item["kind"] == "use":
+                require(set(item["data"]["inputs"]) <= assets, "사용한 영상의 판본 정보가 없습니다.")
         require(set(groups) == set(splits) == assets and set(locked) <= assets and set(v["included"]) <= owners.keys(),
                 "판본의 출처 묶음 또는 라벨이 누락되었습니다.")
         used = {groups[owners[k]] for k in v["included"]}
@@ -325,6 +337,8 @@ def verify_versions(db, progress=quiet):
 def verify_project(project: Project, progress=quiet, *, pixels=True, on_verified_video=None, file_stamps=None) -> dict:
     """Re-decode managed bytes, audit metadata, and optionally replay each edit."""
     with project.db() as db:
+        require(identifier(db.execute("SELECT value FROM settings WHERE key='id'").fetchone()[0]) == project.id,
+                "프로젝트 식별자가 변경되었습니다.")
         require(db.execute("PRAGMA quick_check").fetchone()[0] == "ok"
                 and not db.execute("PRAGMA foreign_key_check").fetchall(), "카탈로그의 무결성 검사에 실패했습니다.")
         base = _plan(db, Policy(), locked={})

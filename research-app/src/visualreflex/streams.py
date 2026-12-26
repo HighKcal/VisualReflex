@@ -15,7 +15,7 @@ from .media import Index, Reader, check_files, file_hash, quiet, stat_identity
 from .project import Project, check_origin, dumps, new_folder
 from .releases import review_export, snapshot
 from .stream_reader import FORMAT, INPUT, MAX_MANIFEST, SPLITS, read_rgb
-from .study import stream_truth
+from .study import View
 
 
 PRIVATE = ("source.json", "timeline.jsonl", "truth.json")
@@ -53,6 +53,8 @@ def _sources(project, value, assets, progress, stamps):
     selected = set(value["stream_inputs"])
     refs = {r["annotation"]: r["data"]["reference"] for r in value["tables"]["revisions"]}
     selected.update(refs[k] for k in value["included"] if refs[k])
+    selected.update({row["data"]["evidence"]["reference"] for row in View(snapshot=value).log.active.values()
+                     if row["asset"] in selected and row["data"]["evidence"]["reference"]})
     paths = {}
     for key in sorted(selected):
         item = assets[key]
@@ -92,7 +94,7 @@ def _transfer(handle, data, writing):
         require(handle.read(len(data)) == data, f"판본과 연속 입력 내용이 다릅니다. {Path(handle.name).name}")
 
 
-def _sequence(value, item, samples, path, inputs, private, *, progress, start, total, stamps, writing):
+def _sequence(value, item, samples, path, inputs, private, *, truth, progress, start, total, stamps, writing):
     asset, meta = item["id"], item["meta"]
     check_origin(meta, item["origin"])
     require(item["recipe"] is None and len(samples) == item["frames"] > 0, "원본 영상과 장수를 확인하세요.")
@@ -118,7 +120,7 @@ def _sequence(value, item, samples, path, inputs, private, *, progress, start, t
             hashes[name].update(data)
 
         transfer("source.json", _line(source))
-        transfer("truth.json", _line(stream_truth(value, asset)))
+        transfer("truth.json", _line(truth))
         reader = stack.enter_context(Reader(path, index, cache_bytes=0))
         for i, current in enumerate(_times(samples, clock.base)):
             progress("연속 입력 저장" if writing else "연속 입력 대조", start + i + 1, total)
@@ -161,12 +163,15 @@ def _process(folder, value, assets, paths, progress, stamps, *, writing=False, e
 
     total = sum(assets[a]["frames"] for a in keys.values())
     streams, evidence, done = [], {}, 0
+    view = View(snapshot=value)
+    included = set(value["included"])
     for key, asset in sorted(keys.items()):
         split = value["assignment"][asset]
         require(split in SPLITS, "원본의 고정 분할이 잘못됐습니다.")
         item = assets[asset]
         files = _sequence(value, item, indices[asset], paths[asset], inputs / split / key, private / key,
-                          progress=progress, start=done, total=total, stamps=stamps, writing=writing)
+                          truth=view.truth(asset, included), progress=progress, start=done, total=total,
+                          stamps=stamps, writing=writing)
         # A public per-video truth hash would identify unmarked videos by equality.
         evidence[key] = {name: files.pop(name) for name in PRIVATE}
         streams.append(dict(key=key, split=split, width=item["meta"]["width"], height=item["meta"]["height"],

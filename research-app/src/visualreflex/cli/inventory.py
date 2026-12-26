@@ -12,6 +12,7 @@ from ..dataset import digest
 from ..media import check_files, stat_identity
 from ..project import dumps, new_output
 from ..releases import MAX_MANIFEST, _tables, parse_json
+from ..study_log import load as load_study
 
 FORMAT = "visualreflex.inventory/1"
 ID = r"[0-9a-f]{32}"
@@ -48,6 +49,8 @@ def collect(project):
         ):
             parts["assets"][asset].append(("capture", digest(parse_json(value))))
         # Full verification checks the body against each release's recorded hash.
+        for row in load_study(db).rows:
+            parts["assets"][row["asset"]].append(("study", row["sha256"]))
         for row in db.execute("SELECT id,name,created,sha256 FROM releases"):
             parts["releases"][row["id"]].append(("release", digest(dict(row))))
         # Chain pointers advance as releases are added and are verified separately.

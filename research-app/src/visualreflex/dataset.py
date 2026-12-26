@@ -377,6 +377,8 @@ def _plan(db, policy: Policy, *, locked=None, assignment=None, previous=None, hi
         if row["reference"]:
             links.add((row["asset"], row["reference"]))
     decisions = [dict(r) for r in db.execute("SELECT * FROM duplicate_links ORDER BY a,b")]
+    from . import study_log
+    links.update(study_log.load(db).links())
     for pair in decisions:
         if pair["decision"] == "together":
             links.add((pair["a"], pair["b"]))

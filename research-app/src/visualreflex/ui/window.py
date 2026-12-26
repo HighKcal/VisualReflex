@@ -85,6 +85,7 @@ class Studio(QMainWindow):
         menu.addAction("프로젝트 열기    Ctrl+O", self.choose_project)
         menu.addAction("모의 예제 만들기", self.make_demo)
         menu.addAction("프로젝트 전체 백업…", self.backup)
+        menu.addAction("독립 판독과 조정…    Shift+A", self.study)
         menu.addAction("로컬 보관본에서 복원", self.restore)
         menu.addSeparator()
         menu.addAction("영상 스트림 선택해 가져오기…", self.choose_stream)
@@ -141,7 +142,7 @@ class Studio(QMainWindow):
             "End": lambda: v.seek(len(v.index.timeline) - 1) if v.index else None,
             "Ctrl+E": lambda: v.export_frames(True), "D": self.inspect, "C": self.compare,
             "E": self.edit, "Shift+E": self.variant.trigger, "Shift+D": self.capture,
-            "A": self.annotate, "B": self.datasets,
+            "A": self.annotate, "Shift+A": self.study, "B": self.datasets,
         }.items():
             shortcut = QShortcut(QKeySequence(key), self.workspace, activated=f)
             shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
@@ -462,6 +463,27 @@ class Studio(QMainWindow):
             self._update()
         except Exception as exc:
             error(self, exc)
+
+    def study(self):
+        from .study import StudyDialog
+        self.viewer.pause()
+        # Hide the title, clip thumbnails, names and markers behind the dialog.
+        background = QWidget()
+        self.stack.addWidget(background)
+        self.stack.setCurrentWidget(background)
+        self.statusBar().clearMessage()
+        self.setWindowTitle("독립 판독 · VisualReflex Studio")
+        try:
+            dialog = StudyDialog(self.project, parent=self)
+            dialog.exec()
+            dialog.deleteLater()
+        except Exception as exc:
+            error(self, exc)
+        finally:
+            self.stack.setCurrentWidget(self.workspace)
+            self.stack.removeWidget(background)
+            background.deleteLater()
+            self._update()
 
     def backup(self):
         from ..backup import backup

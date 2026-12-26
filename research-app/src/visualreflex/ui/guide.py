@@ -22,6 +22,10 @@ TOPICS = {
     "SPLIT.md": "분할과 누수",
     "COCO.md": "COCO 객체 박스",
     "INPUTS.md": "연구용 RGB 읽기",
+    "STREAM.md": "연속 영상 입력",
+    "STUDY.md": "촬영과 판정 근거",
+    "READING.md": "독립 판독 · 조정",
+    "RECOVERY.md": "백업과 복구",
 }
 
 

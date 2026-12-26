@@ -19,10 +19,12 @@ INTERNAL = {
     "label show", "label history", "label trace", "label submit", "label return", "label refresh",
     "duplicates list", "duplicates compare", "duplicates decide", "release list", "release show",
     "release check", "release export", "release archive", "release compare",
-    "stream export",
+    "stream export", "study cases", "study history",
 }
 EXTERNAL = {
     "project verify": {"against": "file"},
+    "study source": {"data": "json"}, "study suggest": {"data": "json"},
+    "study prepare": {"data": "json", "evidence_file": "file"}, "study evidence": {"file": "file"},
     "video inspect": {"paths": "video"}, "video import": {"paths": "video"},
     "video relink": {"file": "file"}, "clock import": {"file": "file"},
     "sync set": {"pairs": "json"}, "frame verify": {"folder": "frames"},

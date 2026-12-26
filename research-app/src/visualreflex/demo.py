@@ -186,8 +186,8 @@ def _frame(scene, room, n):
     return rgb, obs
 
 
-def _original(project, scene, room, progress, *, plate=False):
-    """Store projected observations only after a lossless, timed round trip."""
+def _original(project, scene, room, progress, *, plate=False, visible=None):
+    """Keep the full timeline, rendering an empty room outside the optional visible range."""
     tag = f"모의 {scene.number:02}"
     name = tag + (" · 빈 배경" if plate else " · " + scene.title)
     length = 1 if plate else scene.frames
@@ -205,7 +205,7 @@ def _original(project, scene, room, progress, *, plate=False):
             ctx.options = {"compression_level": "3"}
             for n in range(length):
                 progress(name, n + 1, length)
-                if plate:
+                if plate or (visible is not None and n not in visible):
                     rgb = room
                 else:
                     rgb, track[n] = _frame(scene, room, n)

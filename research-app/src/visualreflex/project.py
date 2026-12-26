@@ -761,6 +761,8 @@ class Project:
         return json.loads(rows[0]["value"]) if rows else default
 
     def save_work(self, asset, key, value, *, expected=_UNCONDITIONAL):
+        if key.startswith("study:"):
+            raise ValueError("조사 기록은 기존 행을 덮어쓸 수 없습니다.")
         with self.db(True) as db:
             if expected is not _UNCONDITIONAL:
                 row = db.execute("SELECT value FROM work WHERE asset=? AND key=?", (asset, key)).fetchone()

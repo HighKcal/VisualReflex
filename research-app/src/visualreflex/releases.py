@@ -16,6 +16,7 @@ from .audit import identifier, require, same, timestamp, verify_project
 from .dataset import Plan, Policy, _plan, digest, latest_release, prior_groups, read_snapshot
 from .media import Reader, check_files, file_hash, jpeg, quiet
 from .project import Project, _copy, dumps, new_folder, now, pack, title, uid, unpack
+from . import study_log
 
 LEGACY_FORMAT = "visualreflex.local/1"
 FORMAT = "visualreflex.local/2"
@@ -73,10 +74,11 @@ def _tables(db):
 
 def _inputs(db):
     settings = dict(db.execute("SELECT * FROM settings"))
+    study = study_log.load(db).rows
     clocks = {a: parse_json(s) for a, s in db.execute(
         "SELECT asset,value FROM work WHERE key='capture' AND value!='null' ORDER BY asset")}
     return {"project": {k: settings[k] for k in ("id", "name", "created")},
-            "tables": dict(_tables(db)), "capture": clocks}
+            "tables": dict(_tables(db)), "capture": clocks, **({"study": study} if study else {})}
 
 
 def _selection(plan: Plan):
@@ -128,9 +130,10 @@ def freeze(project: Project, name: str, preview: Plan, progress=quiet, *, refere
         # Persist only matched aliases, in this transaction. The standalone
         # archive has no earlier release bodies from which to recover them.
         db.executemany("INSERT OR IGNORE INTO import_groups VALUES(?,?)", sorted(fresh.graph.resolved))
-        fmt = EXTENDED_FORMAT if fresh.policy.task == "stream" else FORMAT
+        inputs = _inputs(db)
+        fmt = EXTENDED_FORMAT if fresh.policy.task == "stream" or "study" in inputs else FORMAT
         value = {"format": fmt, "id": uid(), "name": name, "created": now(),
-                 "previous": previous, **_inputs(db), **_selection(fresh)}
+                 "previous": previous, **inputs, **_selection(fresh)}
         if previous:
             history = prior_groups(value["groups"], old["groups"], old["exposure"], old.get("prior_groups", {}))
             if history:
@@ -197,6 +200,21 @@ def review_export(project: Project, value: dict) -> tuple[Plan, list[str]]:
         added = {k for k in current.included - included if current.revisions[k].asset in selected}
         if added:
             reasons.append(f"기존 영상에 새 승인 주석 {len(added)}건 · 연속 판본을 다시 고정하세요.")
+        from .study import View
+        frozen = View(snapshot=value)
+        with project.db() as db:
+            live = View(db)
+        changed_evidence = 0
+        for asset in selected:
+            a, b = frozen.truth(asset, included), live.truth(asset, included)
+            if not same(a, b):
+                changed_evidence += 1
+            for case in frozen.requests(asset):
+                ref = case["data"]["evidence"]["reference"]
+                if ref and current.assets[ref]["rights"] not in (("allowed", "local") if current.policy.local else ("allowed",)):
+                    reasons.append(f"조사 기록의 참조 영상 사용권을 확인하세요. {ref[:8]}")
+        if changed_evidence:
+            reasons.append(f"연속 판본의 판독·의뢰·촬영 정보 변경 {changed_evidence}편 · 다시 고정하세요.")
     changed = []
     for key in sorted(included):
         r = current.revisions.get(key)
@@ -245,12 +263,12 @@ def _load_manifest(folder):
     require(hashlib.sha256(body).hexdigest() == checksum, "보관본 목차의 내용 지문이 다릅니다.")
     data = parse_json(body.decode("utf-8"))
     require(type(data) is dict and _KEYS <= set(data)
-            and set(data) <= _KEYS | {"prior_groups", "stream_inputs"}
+            and set(data) <= _KEYS | {"prior_groups", "stream_inputs", "study"}
             and data["format"] in (FORMAT, LEGACY_FORMAT, EXTENDED_FORMAT),
             "알 수 없는 보관본 형식 또는 판본입니다.")
     require(("stream_inputs" in data) == (data["policy"]["task"] == "stream")
-            and (data["format"] == EXTENDED_FORMAT) == ("stream_inputs" in data),
-            "연속 입력의 과제와 보관 판본이 다릅니다.")
+            and (data["format"] == EXTENDED_FORMAT) == ("stream_inputs" in data or "study" in data),
+            "연속 입력·조사 기록과 보관 판본이 다릅니다.")
     require(digest(data) == checksum, "기준 보관본의 JSON 표기가 일치하지 않습니다.")
     identifier(data["id"])
     title(data["name"])
@@ -311,6 +329,12 @@ def _insert_rows(db, data):
             db.execute(sql, values)
     for asset, capture in data["capture"].items():
         db.execute("INSERT INTO work VALUES(?, 'capture', ?)", (asset, dumps(capture)))
+    if "study" in data:
+        require(type(data["study"]) is list and data["study"], "조사 기록 목록이 비어 있습니다.")
+        log = study_log.Ledger(data["study"])
+        db.executemany("INSERT INTO work VALUES(?,?,?)", (
+            (r["asset"], study_log.KEY + r["id"], dumps(r)) for r in log.rows))
+        db.execute("INSERT INTO settings VALUES(?,?)", (study_log.HEAD, log.head))
     require(not db.execute("PRAGMA foreign_key_check").fetchall(), "연결되지 않은 영상·주석이 있습니다.")
     actual = _inputs(db)
     if data["format"] == LEGACY_FORMAT:

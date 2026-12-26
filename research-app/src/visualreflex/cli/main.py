@@ -10,7 +10,7 @@ import sys
 
 from .. import __version__
 from ..project import Project, writer_lock
-from . import annotations, batch, clocks, dataset, edit, label_write, observations, projects, review, streams
+from . import annotations, batch, clocks, dataset, edit, label_write, observations, projects, review, streams, study
 from .common import Context, Help, Problem, classify, encode, new_path, state
 from .console import render
 
@@ -28,6 +28,7 @@ GROUPS = {
     "duplicates": "중복 후보와 근거",
     "dataset": "분할·누수·구성 검사와 판본 고정",
     "stream": "연속 영상 입력과 별도 판정 근거 출력·검증",
+    "study": "촬영·판정 규약·독립 판독 의뢰와 실험 사용 기록",
     "release": "고정 판본·비교·내보내기·복원",
     "batch": "여러 작업의 검사와 순차 실행",
     "system": "로컬 실행 환경과 기능 목록",
@@ -143,7 +144,7 @@ def catalogue():
         p.set_defaults(_fn=handler, _command=name)
         return p
 
-    for module in (projects, observations, clocks, review, edit, annotations, label_write, dataset, streams):
+    for module in (projects, observations, clocks, review, edit, annotations, label_write, dataset, streams, study):
         module.register(add)
     batch.register(add, root)
     add("system info", "실행 환경, 시각·좌표 단위", environment, mode="standalone")
