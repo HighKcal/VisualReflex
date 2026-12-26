@@ -22,7 +22,7 @@
 ./scripts/vr -p "$p" --json batch verify "$run" --sha256 "$latest_sha256"
 ```
 
-`p`는 창을 닫은 프로젝트, `run`은 새 결과 폴더다. 각 응답을 검토한 뒤 첫 응답의 `result.confirmation`과 두 번째의 `result.latest_sha256`을 각각 다음 명령에 넣는다. `result.report`가 가리키는 회차의 단계별 응답에서 영상 ID, 시트 경로와 검증 성공을 확인하고 실제 PNG도 본다. 완료한 실행에 `--resume`을 지정하면 검사한 이전 보고서와 지문을 반환한다. 새 회차는 만들지 않는다.
+`p`는 창을 닫은 프로젝트, `run`은 새 결과 폴더다. 각 응답을 검토한 뒤 첫 응답의 `result.confirmation`과 두 번째의 `result.latest_sha256`을 각각 다음 명령에 넣는다. `result.report`가 가리키는 회차의 단계별 응답에서 영상 ID, 시트 경로와 검증 성공을 확인하고 실제 PNG도 본다. 완료한 쓰기 배치를 재개할 때도 **현재 프로젝트 상태로 `batch check`를 다시 실행**해 새 `--confirm`을 받고, 같은 목록과 `--out`에 `--resume --apply`를 지정한다. 검증한 기존 보고서와 지문을 반환하며 새 회차는 만들지 않는다.
 
 ## 검사한 입력을 고정하기
 

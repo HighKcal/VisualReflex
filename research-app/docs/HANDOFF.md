@@ -1,7 +1,40 @@
-# Studio 인수인계
+# VisualReflex Studio 인수인계
 
-초기 Studio 0.1.0의 프로젝트 DB 형식은 3, CLI 응답은 `visualreflex.cli/1`이다. [실행](../README.md), [GUI 안내](START.md), [CLI](CLI.md), [검증](VALIDATION.md)을 먼저 확인한다.
+**현재 앱은 0.2.0**이다. Ubuntu용 영상 관찰·편집·자료 준비 도구로 사용한다. 핵심 위험 탐지기와 전체 알고리즘 평가기는 앞으로 연구할 영역이다. [실행 방법](../README.md), [검증 범위와 재현](VALIDATION.md), [CLI와 스킬 실습](CLI_VALIDATION.md), [연구 적격성](FITNESS.md)을 먼저 확인한다.
 
-- `project.py`가 원본 사본과 SQLite, `media.py`가 표시 순서·시각, `render.py`가 편집과 재현을 담당한다. `ui`와 `cli`는 이 코드를 공유한다.
-- `labels.py`의 승인·철회 이력, `split.py`와 `exposure.py`의 교차 판본 연결, `releases.py`의 고정 판본, `exchange.py`의 출력과 복원은 같은 원장을 기준으로 검증한다. 한 묶음의 고정 분할이 여러 개라면 원래 근거를 조회한다.
-- 과거 사건 구간과 편집 영상으로 물리적 정답이나 조기 경보 성능을 추론하지 않는다. 별도 계측·규칙·검수가 필요한 사항은 연구자가 결정한다. 소스만 버전 관리하며 자료·보관본·지역 설정·검증 산출물은 저장소에서 제외한다.
+## 기준과 호환성
+
+- `828c075`는 별도 인수한 0.1.0의 공개 가능한 앱·CLI·스킬·검사 코드다. 실제 연구 자료, 로컬 실행 기록과 사적 경로는 제외했다. `df9116b`에서 Studio를 `research-app/`으로 분리했다. 새 개발은 [저장소 운영 원칙](../../AGENTS.md)을 따른다.
+- GUI와 CLI는 [공통 패키지](../src/visualreflex/)를 호출한다. 루트의 두 실행기는 `research-app/scripts/`로 위임한다. 앱 전용 환경 우선, 기존 루트 환경 차순이다. 사용자 설정·설계 자료·데이터를 소스와 같이 이동하지 않는다. 출력은 로컬 `artifacts/` 아래 별도 실행 폴더에 둔다.
+- 프로젝트 DB는 형식 3, CLI는 `visualreflex.cli/1`이다. 현재 16개 그룹 88개 명령을 `./scripts/vr --json system commands`로 확인한다. 새 의존성은 없다. 이전 편집의 배속 의미와 시간표를 유지한다.
+- 판본 형식 `visualreflex.local/1`과 `/2`를 읽는다. 조사 이력·연속 입력·외부 분할 대조가 있는 판본에는 확장 형식 `/3`을 사용한다. 조사 원장은 기존 DB의 작업 표와 설정에 추가한다. **새 기록을 넣은 사본을 예전 앱에서 수정하지 않는다.** 이전 앱은 새 근거와 쓰기 잠금을 알지 못한다.
+- [배치 기록](BATCH.md)의 `visualreflex.batch/1`은 보관 결과 확인만 가능하다. `/2`에서도 성공한 작업에 필요한 폴더 구성이 기록되지 않은 옛 회차는 재사용을 거부할 수 있다. 기존 기록을 지우지 말고 프로젝트와 대조한 뒤 새 목록을 만든다.
+
+## 수정할 때 먼저 볼 곳
+
+| 영역 | 구현과 확인할 경계 |
+|---|---|
+| 파일과 원장 | [project.py](../src/visualreflex/project.py), [backup.py](../src/visualreflex/backup.py), [audit.py](../src/visualreflex/audit.py). 저장·재반입·중단 뒤 파일과 원장의 일치, GUI에서 프로젝트를 전환하는 동안의 잠금을 함께 확인한다. |
+| 시간과 장 대응 | [media.py](../src/visualreflex/media.py), [timing.py](../src/visualreflex/timing.py), [capture.py](../src/visualreflex/capture.py). 순번과 원시 PTS, 표시용 보정, 측정한 시계 구간, 동기화를 분리한다. [탐색 검사](FULL_HD.md)에서 같은 코덱의 화소와 별도 디코더 차이를 확인한다. |
+| 편집 | [series.py](../src/visualreflex/series.py), [edit.py](../src/visualreflex/edit.py), [render.py](../src/visualreflex/render.py). 고정 배경 길이와 클립 전체 배속을 구분한다. 저장 형태·실제 화소·부모 표본 대응과 [경계 검사](SERIES.md)를 함께 대조한다. |
+| 승인과 판독 | [labels.py](../src/visualreflex/labels.py), [study_log.py](../src/visualreflex/study_log.py), [study.py](../src/visualreflex/study.py). 승인 수정본, 기계 제안, 사람의 판정, 조정·철회, 사용 신고를 구분한다. 이력과 이전 근거를 덮어쓰지 않는다. |
+| 분할과 이력 | [dataset.py](../src/visualreflex/dataset.py), [split.py](../src/visualreflex/split.py), [exposure.py](../src/visualreflex/exposure.py), [footprint.py](../src/visualreflex/footprint.py), [releases.py](../src/visualreflex/releases.py). 입력, 관련 근거 영상, 이전 분할과 과거에 실제 사용한 자료는 범위가 다르다. |
+| 연구 적합성 | [fitness.py](../src/visualreflex/fitness.py), [fitness_time.py](../src/visualreflex/fitness_time.py). 고정 시점의 입력과 현재 자격을 대조한다. 통계·보류 이유와 분할별 판정 근거를 GUI와 CLI가 공유한다. |
+| 입력과 출력 | [exchange.py](../src/visualreflex/exchange.py), [streams.py](../src/visualreflex/streams.py), [stream_reader.py](../src/visualreflex/stream_reader.py). 사건표와 연속 입력을 분리한다. 입력만 받는 콜백에 앞으로의 장·정답·파일명·전체 길이를 전달하지 않는다. |
+| 자동화 | [cli/main.py](../src/visualreflex/cli/main.py), [cli/batch.py](../src/visualreflex/cli/batch.py), [cli/batch_inputs.py](../src/visualreflex/cli/batch_inputs.py). 명령 추가 시 읽기·출력·변경 권한과 외부 입력을 먼저 정한다. 취소, 재개, 일부 성공과 오류 응답까지 시험하고 [스킬](../../.agents/skills/)의 예제도 대조한다. |
+
+## 운영 중 발견한 문제와 대응
+
+- 프로젝트의 모든 주석을 단건 조회마다 복원하던 병목을 [필요한 계보 조회](SCALE.md)로 좁혔다. 주변 주석 손상까지 알려면 `project verify`로 전체 검사를 한다.
+- 경로와 인수만으로는 검사한 입력이 고정되지 않았다. 대상 목록·파일 내용과 필요한 빈 폴더까지 저장하고 재개 시 비교한다. 성공한 쓰기 직후 프로세스가 죽으면 응답이 없을 수 있다. [증거가 없는 쓰기를 반복하지 않는다](BATCH.md#실패와-재개).
+- 원래 영상과 같은 파일을 가리키는 임시 하드 링크를 옮기면 관리 파일에도 영향을 줄 수 있다. [중단 복구](RECOVERY.md)는 해당 항목을 수동 확인 대상으로 둔다. 강제 종료는 격리된 자식 프로세스에서만 시험했다.
+- 하나의 실제 촬영을 발췌했거나 여러 시점에서 찍었으면 촬영 ID·카메라·원래 순번·시계를 기록한다. 과거 판본의 로컬 연결과 외부 대조표에만 존재하는 연결까지 확인한다. 유사 후보를 자동 확정하지 않는다.
+- 사람이 두 이름으로 제출하는 행동이나 외부 AI 사용을 프로그램이 식별할 수 없다. 별도 감독하에 [독립 판독](READING.md)을 실시한다. 불일치, 오래된 근거, 겹치는 관측 구간의 상충 판정을 조사하고 필요한 경우 다시 의뢰한다.
+
+## 다음 연구를 시작하는 조건
+
+1. [촬영 양식과 규약](STUDY.md)을 연구자와 합의한다. 보호 대상의 공간 범위, 접촉·위험·근접 판정, 개입과 미관측 처리, 시간 기준과 불확실성을 판본으로 남긴다.
+2. 사건 이전과 이후, 사건 없는 일상 장면을 같은 수집 조건으로 확보한다. [촬영 시계](CAPTURE.md)와 독립 계측, 다중 카메라 대응·누락을 검증한다. 등록한 사용권과 실제 동의 범위를 확인한다.
+3. 사람의 판독을 마치고 미결·변경 근거·판정 충돌과 분할 간 후보를 검토한다. [판본별 과제 검사](FITNESS.md)의 부족 사유를 확인한다. 임의로 표본 하한이나 위험 규칙을 추가하지 않는다.
+4. 새 연구 코드는 이 앱의 바깥에서 관리한다. [연속 입력](STREAM.md)의 현재 장과 별도로 보관한 기준 정보를 연결하고 경보의 **실제 사용 가능 시점**을 측정한다. 실패·판단 불가도 기록한다. 실험 조건과 경보 집계 규칙은 시험 분할을 열기 전에 정한다.
+5. 나중에 MCP나 실행 중인 앱 연동이 필요하면 우선 읽기 작업과 안정적인 ID, 상태·판본 지문을 재사용한다. 쓰기는 공통 잠금·상태 확인·검증 코드를 거치게 하고, 실시간 이벤트 전달과 권한 정책은 따로 설계한다. 현재 앱은 로컬 파일과 CLI를 통해 연동한다.
