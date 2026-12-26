@@ -218,6 +218,24 @@ class StudioTests(StudioCase):
         with writer_lock(broken.root), self.assertRaises(ProjectBusy), writer_lock(self.p.root):
             self.fail()
 
+    def test_bad_preview_keeps_previous_project_and_is_reported_by_verify(self):
+        from visualreflex.audit import verify_project
+        from visualreflex.project import Project, ProjectBusy, writer_lock
+        a = self.import_clips(self.clip())
+        bad = Project.create(self.root / "broken")
+        bad.import_video(self.clip(3))
+        with bad.db(True) as db:
+            db.execute("UPDATE previews SET jpeg='broken' WHERE ordinal=0")
+        with self.assertRaisesRegex(ValueError, "미리보기"):
+            verify_project(bad)
+        self.w.open_project(bad.root)
+        self.assertIn("미리보기", self.errors.pop())
+        self.assertIs(self.w.project, self.p)
+        self.assertIs(self.v.project, self.p)
+        self.assertEqual(self.v.asset, a)
+        with writer_lock(bad.root), self.assertRaises(ProjectBusy), writer_lock(self.p.root):
+            self.fail()
+
     def test_project_session_serializes_windows_and_cli_writes_but_allows_queries(self):
         def cli(*args, code=0):
             r = subprocess.run([VR, "--json", "-p", self.p.root, *args],

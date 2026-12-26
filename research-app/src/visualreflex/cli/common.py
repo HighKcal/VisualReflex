@@ -17,7 +17,7 @@ import zlib
 
 from ..audit import verify_lineage
 from ..media import Cancelled
-from ..project import Conflict, IntegrityError, Project, ProjectBusy, managed_output
+from ..project import Conflict, IntegrityError, Project, ProjectBusy, managed_output as managed
 from ..releases import parse_json, versions
 
 
@@ -207,21 +207,6 @@ def resolve_many(rows, refs, what, lookup):
         item = resolve(matches.values(), ref, what, lookup)
         result[item["id"]] = item
     return list(result.values())
-
-
-def managed(folder, *, active_run=None):
-    """Share output protection and recursive discovery exclusions."""
-    if managed_output(folder):
-        return True
-    ledger = folder / "jobs.json"
-    if folder == active_run or not ledger.is_file():
-        return False
-    # A user's jobs.json can be the input array. Batch receipts have a tagged
-    # object header and numbered attempts. Do not read the whole job list.
-    if (folder / "000001").is_dir() or ledger.is_symlink():
-        return True
-    with ledger.open("rb") as f:
-        return f.read(128).lstrip().startswith(b'{"format":"visualreflex.batch/')
 
 
 def new_path(value, *, active_run=None):

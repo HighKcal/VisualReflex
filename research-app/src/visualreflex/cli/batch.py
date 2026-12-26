@@ -9,7 +9,7 @@ import re
 
 from ..dataset import digest
 from ..media import check_files, file_hash, file_identity, quiet
-from ..project import Project, new_output, now
+from ..project import Project, batch_destination, new_output, now
 from . import batch_inputs as inputs
 from .common import Help, Problem, classify, encode, new_path, read_json, state
 
@@ -384,6 +384,11 @@ def _step(ctx, job, work, completed, expected, records, outputs):
 
 
 def run(ctx, args):
+    with batch_destination(_folder(args.out)):
+        return _run(ctx, args)
+
+
+def _run(ctx, args):
     before = state(ctx.project)
     plan, records, info = _plan(ctx, args)
     if ((not ctx.project.read_only or args.confirm is not None)

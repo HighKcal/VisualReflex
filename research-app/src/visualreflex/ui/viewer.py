@@ -183,8 +183,7 @@ class Viewer(QWidget):
     def refresh(self):
         self._show_cards(self._cards(self.project) if self.project else [])
 
-    @staticmethod
-    def _cards(project):
+    def _cards(self, project):
         # Validate paths before releasing the previous session or clearing its view.
         cards = []
         for asset in project.cards():
@@ -194,13 +193,15 @@ class Viewer(QWidget):
             if not project.location(key, asset["suffix"]).is_file():
                 tag, jpg = "누락", None
             search = " ".join(asset[k] for k in ("name", "tags", "session", "notes"))
-            cards.append((key, asset["name"], f"{tag}  {asset['frames']:,} F", jpg, search))
+            item = self.left_list.card(key, asset["name"], f"{tag}  {asset['frames']:,} F", jpg)
+            item.setData(USER + 2, search)
+            cards.append(item)
         return cards
 
     def _show_cards(self, cards):
         self.left_list.clear()
-        for key, name, detail, jpg, search in cards:
-            self.left_list.add_card(key, name, detail, jpg).setData(USER + 2, search)
+        for item in cards:
+            self.left_list.addItem(item)
         self.left_list.select_key(self.asset)
         self._filter()
 

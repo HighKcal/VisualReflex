@@ -12,6 +12,7 @@ import tempfile
 import uuid
 import zlib
 from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -132,14 +133,36 @@ def _unlink_owned(path, identity):
         path.unlink(missing_ok=True)
 
 
-def managed_output(folder: Path) -> bool:
-    return any((folder / name).is_file() for name in (CATALOG, "dataset.json", "manifest.json", "frames.json"))
+_RUN = ContextVar("current_batch_folder", default=None)
+
+
+@contextmanager
+def batch_destination(folder):
+    token = _RUN.set(folder)
+    try:
+        yield
+    finally:
+        _RUN.reset(token)
+
+
+def managed_output(folder: Path, *, active_run=None) -> bool:
+    if any((folder / name).is_file() for name in (CATALOG, "dataset.json", "manifest.json", "frames.json")):
+        return True
+    ledger = folder / "jobs.json"
+    if folder == active_run or not ledger.is_file():
+        return False
+    # jobs.json can also be a user's list. Only a tagged receipt or an
+    # attempt directory indicates a batch output.
+    if (folder / "000001").is_dir() or ledger.is_symlink():
+        return True
+    with ledger.open("rb") as f:
+        return f.read(128).lstrip().startswith(b'{"format":"visualreflex.batch/')
 
 
 def separate_output(path: Path):
     """Keep private projects and generated files out of existing publications."""
     for parent in path.resolve().parents:
-        if managed_output(parent):
+        if managed_output(parent, active_run=_RUN.get()):
             raise ValueError(f"기존 프로젝트나 출력 자료 폴더 밖에 별도로 저장하세요. {parent}")
 
 
@@ -329,7 +352,7 @@ class Project:
                     db.execute(f"PRAGMA user_version={SCHEMA}")
 
     @contextmanager
-    def db(self, write=False):
+    def db(self, write=False, *, on_abort=None):
         if write and self.read_only:
             raise PermissionError("읽기 전용 프로젝트입니다.")
         mode = "ro" if self.read_only else "rw"
@@ -342,9 +365,14 @@ class Project:
             with conn:
                 if write and self._checkpoint:
                     self._checkpoint(conn)
-                yield conn
-                if write and self._checkpoint:
-                    self._checkpoint()
+                try:
+                    yield conn
+                    if write and self._checkpoint:
+                        self._checkpoint()
+                except BaseException:
+                    if on_abort:
+                        on_abort()
+                    raise
             if write and self._after_commit:
                 # Publication has succeeded. This observer must never signal rollback.
                 self._after_commit(conn)
@@ -525,8 +553,16 @@ class Project:
             if inputs:
                 check_files(inputs)
 
+        def abort_link():
+            # A re-import may be replacing an absent file for an existing row.
+            # Before COMMIT we know that even this link belongs to the failed attempt.
+            nonlocal linked
+            if linked:
+                _unlink_owned(dest, original)
+                linked = False
+
         try:
-            with self.db(True) as db:
+            with self.db(True, on_abort=abort_link) as db:
                 if kind == "original":
                     existing = list(db.execute(
                         """SELECT id,meta,suffix,kind,recipe,origin,role,rights FROM assets

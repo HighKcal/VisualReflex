@@ -149,15 +149,21 @@ class Reel(QListWidget):
         self.setSpacing(0)
         self.setResizeMode(QListWidget.ResizeMode.Adjust)
 
-    def add_card(self, key, title, subtitle, jpg=None, tip=None):
+    @staticmethod
+    def card(key, title, subtitle, jpg=None, tip=None):
         item = QListWidgetItem(title)
         item.setData(USER, key)
         item.setData(USER + 1, subtitle)
         item.setToolTip(tip or title)
         if jpg:
             pixmap = QPixmap()
-            pixmap.loadFromData(jpg, "JPEG")
+            if not isinstance(jpg, bytes) or not pixmap.loadFromData(jpg, "JPEG"):
+                raise ValueError("영상 미리보기 파일이 손상되었습니다. 프로젝트 무결성을 확인하세요.")
             item.setData(Qt.ItemDataRole.DecorationRole, pixmap)
+        return item
+
+    def add_card(self, key, title, subtitle, jpg=None, tip=None):
+        item = self.card(key, title, subtitle, jpg, tip)
         self.addItem(item)
         return item
 

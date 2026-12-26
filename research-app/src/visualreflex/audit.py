@@ -369,6 +369,9 @@ def verify_project(project: Project, progress=quiet, *, pixels=True, on_verified
         validate_capture(info, stored, capture)
         if on_verified_video is not None:
             on_verified_video(project, a, decoded)
+        require(all(type(i) is int and 0 <= i < info["frames"] and isinstance(jpg, bytes)
+                    and jpg.startswith(b"\xff\xd8") and jpg.endswith(b"\xff\xd9")
+                    for i, jpg in stored.thumbnails.items()), f"{info['name']} · 미리보기 자료가 손상되었습니다.")
         stored.thumbnails.clear()
         indices[a] = stored
     _verify_maps(project, base.assets, edges, indices, progress, pixels)

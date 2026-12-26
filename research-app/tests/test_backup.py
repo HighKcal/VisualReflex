@@ -142,6 +142,33 @@ class BackupTests(Workspace):
                 backup.restore(good, dest)
             self.assertFalse(dest.exists())
 
+    def test_failed_reimport_removes_a_new_staging_link_even_if_row_already_exists(self):
+        asset = self.original(1)
+        self.p.update(asset, archived=1)
+        path = self.p.path(asset)
+        path.unlink()
+        source = self.root / "1.mov"
+
+        def stop(phase, *_):
+            if phase == "등록 확인":
+                raise Cancelled()
+
+        with self.assertRaises(Cancelled):
+            self.p.import_video(source, stop)
+        self.assertFalse(path.exists())
+        self.assertTrue(self.p.asset(asset)["archived"])
+        self.assertEqual(self.p.import_video(source), asset)
+        self.assertEqual(verify_project(self.p)["assets"], 1)
+
+    def test_read_only_batch_receipts_do_not_accept_private_copies(self):
+        folder = self.root / "run"
+        job = folder / "000001" / "job"
+        job.mkdir(parents=True)
+        (folder / "jobs.json").write_text("{}")
+        with self.assertRaises(ValueError):
+            backup.backup(self.p, job / "private")
+        self.assertFalse(list(job.iterdir()))
+
     def test_external_source_changed_after_copy_before_registration(self):
         path = self.root / "input.mov"
         movie(path)
