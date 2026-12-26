@@ -19,7 +19,11 @@ LEGACY = "visualreflex.batch/1"
 MAX_JOBS = 256
 IDENTIFIER = r"[a-zA-Z][a-zA-Z0-9_-]{0,47}"
 REFERENCE = re.compile(rf"@({IDENTIFIER})\.(id|asset|source|manifest|manifest_sha256|out|queue|version|items\.[0-9]+\.id)")
-EXAMPLE = """-p DIR batch check '[{"id":"v","args":["video","info","VIDEO"]}]'"""
+EXAMPLES = {
+    "check": """-p DIR batch check '[{"id":"v","args":["video","info","VIDEO"]}]'""",
+    "run": "-p DIR batch run JOBS.json --out NEW --confirm SHA256",
+    "verify": "-p DIR batch verify RUN --sha256 LATEST_SHA256",
+}
 
 
 def register(add, root):
@@ -28,9 +32,13 @@ def register(add, root):
         ("run", "한 프로젝트에서 순차 실행하고 단계별 응답과 지문 보관", run, "batch"),
         ("verify", "작업 기록·응답·출력 파일 지문 재검사", verify, "read"),
     ):
+        detail = ("회차 지문은 batch run의 latest_sha256입니다." if name == "verify" else
+                  "단계 인수에서 앞 단계 결과를 @ID.필드로 참조합니다. "
+                  "예를 들어 @clip.items.0.id는 clip 단계의 첫 영상 ID입니다.\n"
+                  "변경 전 batch check JOBS.json --details로 대상과 입력을 확인하세요.")
         p = add("batch " + name, summary, fn, mode=mode,
-                description=summary + ". 자세한 형식과 실패 복구는 docs/BATCH.md를 참고하세요.",
-                example=EXAMPLE if name == "check" else "")
+                description=f"{summary}.\n{detail}\n목록 예제와 복구는 research-app/docs/BATCH.md를 참고하세요.",
+                example=EXAMPLES[name])
         p.set_defaults(_root_parser=root)
         view = p.add_mutually_exclusive_group() if name == "check" else p
         view.add_argument("--summary", action="store_true", help="단계별 전체 목록 대신 집계와 실패 예시만 반환")
@@ -424,10 +432,11 @@ def _run(ctx, args):
                           hint="완료된 응답을 확인하고 남은 작업만 새 목록·새 폴더로 실행하세요.", exit=4)
         if last["complete"]:
             data = dict(out=folder, complete=True, attempt=last["attempt"], latest_sha256=last["sha256"],
+                        report=folder / f'{last["attempt"]:06}' / "report.json",
                         succeeded=len(completed), resumable=True, input_changes=0, changed_inputs=[], **info)
             if args.summary:
                 return dict(data, reused_count=len(completed), pending_count=0, failed_count=0, failures=[])
-            return dict(data, reused=list(completed), steps=[])
+            return dict(data, reused=list(completed), steps=[], pending=[])
         previous, number = last["sha256"], last["attempt"] + 1
     else:
         folder = ctx.output(args.out)

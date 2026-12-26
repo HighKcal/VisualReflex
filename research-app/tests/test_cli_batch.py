@@ -139,7 +139,9 @@ class BatchTests(CliCase):
         report = self.cli(*check, new["latest_sha256"])["result"]
         self.assertTrue(report["pinned"] and report["complete"] and report["same_inputs"])
         self.assertEqual(report["succeeded_count"], 256)
-        self.assertEqual(self.cli(*argv, "--resume")["result"]["reused_count"], 256)
+        same = self.cli(*argv, "--resume")["result"]
+        self.assertEqual(same["reused_count"], 256)
+        self.assertEqual((same["report"], same["latest_sha256"]), (new["report"], new["latest_sha256"]))
 
     def test_missing_input_and_resume_keep_success_receipt(self):
         temp = self.root / "입력.mov"
@@ -158,7 +160,10 @@ class BatchTests(CliCase):
         self.assertEqual([r["id"] for r in second["steps"]], ["file"])
         self.assertEqual(file_hash(Path(result["report"])), stamp)
         self.assertTrue(second["complete"])
-        self.assertEqual(self.cli(*args, "--resume")["result"]["steps"], [])
+        same = self.cli(*args, "--resume")["result"]
+        self.assertEqual((same["steps"], same["pending"]), ([], []))
+        self.assertEqual(same["report"], second["report"])
+        self.assertEqual(json.loads(Path(same["report"]).read_text())["sha256"], same["latest_sha256"])
         self.assertEqual(self.cli("batch", "verify", self.out)["result"]["attempts"], 2)
         self.cli("batch", "run", jobs(("other", "project", "status")), "--out", self.out, "--resume", status=5)
         self.p.rename("새 프로젝트 이름")

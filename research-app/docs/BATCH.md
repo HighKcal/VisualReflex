@@ -2,6 +2,28 @@
 
 [실행 예제와 작업 목록 형식](CLI.md#일괄-작업의-검사와-재개)을 먼저 확인한다. 작업에 쓸 폴더와 출력 폴더를 분리하고 실행 중에는 원본·설정과 폴더 구성을 유지한다. 배치에는 한 프로젝트에서 순서대로 실행할 수 있도록 검토한 명령만 넣을 수 있다. 개별 명령에 필요한 수정본 번호와 교체 확인 조건도 그대로 적용된다.
 
+## 한 촬영본을 등록하고 검토 시트 대조하기
+
+프로젝트를 새로 만들고 `video inspect`로 영상을 먼저 확인한다. 예시의 `input.ogv`는 첫 영상 스트림이 0이고 등록할 권한이 있는 로컬 촬영본을 뜻한다. 경로는 **CLI를 실행한 폴더 기준**이다. 같은 바이트의 사본은 정렬상 먼저 나올 수 있으므로 지문과 세션을 확인하고 대표 파일을 직접 고른다.
+
+```json
+[
+  {"id":"clip","args":["video","import","input.ogv","--stream","0","--origin","recording","--rights","local","--session","S1"]},
+  {"id":"view","args":["review","sheet","@clip.items.0.id","--samples","6","--out","sheet"]},
+  {"id":"match","args":["review","verify","@view.manifest","--sha256","@view.manifest_sha256"]}
+]
+```
+
+위 형식을 `jobs.json`에 저장한다. `@clip.items.0.id`는 앞 단계 응답 `result.items[0].id`를 읽는다. 다른 촬영을 등록할 때는 세 단계의 ID와 참조를 함께 바꾸고 경로·스트림·세션을 확인한다. 단계 출력은 해당 단계의 `files/` 아래에만 만든다. 표준 입력, 변경 권한과 전체 실행 옵션은 바깥 명령에서 정한다.
+
+```sh
+./scripts/vr -p "$p" --json batch check jobs.json --details
+./scripts/vr -p "$p" --json batch run jobs.json --out "$run" --confirm "$confirmation" --apply
+./scripts/vr -p "$p" --json batch verify "$run" --sha256 "$latest_sha256"
+```
+
+`p`는 창을 닫은 프로젝트, `run`은 새 결과 폴더다. 각 응답을 검토한 뒤 첫 응답의 `result.confirmation`과 두 번째의 `result.latest_sha256`을 각각 다음 명령에 넣는다. `result.report`가 가리키는 회차의 단계별 응답에서 영상 ID, 시트 경로와 검증 성공을 확인하고 실제 PNG도 본다. 완료한 실행에 `--resume`을 지정하면 검사한 이전 보고서와 지문을 반환한다. 새 회차는 만들지 않는다.
+
 ## 검사한 입력을 고정하기
 
 1. `batch check JOBS --details`의 `items`에서 인수와 의존 관계를, `inputs`에서 작업별 실제 경로와 파일 지문을 읽는다. 연구용·연속 입력의 `directories`에는 빈 폴더를 포함한 하위 폴더 경로가 담긴다. `input_files`는 중복 경로를 제외한 파일 수다. `unavailable_count`와 `unavailable`에는 누락 입력과 영상 후보가 없는 폴더의 개수와 예시 5건까지 나온다. 검사에 성공해도 누락된 자료를 사용하는 단계는 실패할 수 있다.
