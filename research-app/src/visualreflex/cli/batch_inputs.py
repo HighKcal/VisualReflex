@@ -85,14 +85,13 @@ def _members(source, path):
     if kind in ("frames", "review"):
         name = "frames.json" if kind == "frames" else "manifest.json"
         folder = path.parent if path.name == name and not path.is_dir() else path
+        if folder.is_symlink():
+            raise ValueError(f"링크가 아닌 검증 폴더를 지정하세요. {folder}")
         if kind == "frames":
             return [folder / name, *sorted(p for p in folder.iterdir() if p.match("frame-*.png"))]
         return sorted(folder.iterdir())
     if kind == "research":
-        files = []
-        for folder, _, names in path.walk(on_error=_raise):
-            files.extend(folder / name for name in names)
-        return sorted(files)
+        return tree_members(path)
     return [path]
 
 
@@ -100,15 +99,32 @@ def _raise(error):
     raise error
 
 
+def tree_members(root):
+    """Include empty directories and surface traversal errors in both inputs and receipts."""
+    if not stat.S_ISDIR(root.lstat().st_mode):
+        raise ValueError(f"링크가 아닌 폴더를 지정하세요. {root}")
+    for folder, directories, files in root.walk(on_error=_raise):
+        directories.sort()  # Also fixes the traversal order for the recorded directory list.
+        for name in directories + sorted(files):
+            yield folder / name
+
+
 def _scan(source, progress, cache):
     path = Path(source["path"])
     record = dict(source=source, files={})
     try:
+        if source["kind"] in ("research", "frames", "review") and path.is_symlink():
+            raise ValueError(f"검증할 원래 경로를 지정하세요. 링크는 사용할 수 없습니다. {path}")
         target = path.resolve(strict=True)
         item = target.stat()
         record.update(resolved=str(target), identity=[item.st_dev, item.st_ino])
+        if source["kind"] == "research":
+            record["directories"] = []
         for file in _members(source, path):
             info = file.lstat()
+            if stat.S_ISDIR(info.st_mode) and "directories" in record:
+                record["directories"].append(str(file))
+                continue
             if not stat.S_ISREG(info.st_mode):
                 raise ValueError(f"일반 파일을 지정하세요. {file}")
             name, stamp = str(file), stat_identity(info)
@@ -169,6 +185,16 @@ def changes(before, after):
     return sorted(key for key in before.keys() | after.keys() if before.get(key) != after.get(key))
 
 
+def require_layout(records, frozen):
+    """Earlier /2 receipts pinned files but had no evidence of the verified directory layout."""
+    blocked = sorted(key for key, rows in records.items() if key in frozen and any(
+        r["source"]["kind"] == "research" and "directories" not in r for r in rows))
+    if blocked:
+        raise Problem("inputs_changed", "구판 기록에 검증한 연구 폴더의 하위 폴더 목록이 없습니다. " + ", ".join(blocked[:5]),
+                      hint="저장 결과를 대조한 뒤 폴더 검증과 남은 작업만 batch check하고 새 폴더에서 실행하세요.",
+                      details=dict(resumable=False, blocked=blocked), exit=4)
+
+
 def restored(old, new):
     """Allow only previously absent files, never a changed collection or replacement."""
     return (len(old) == len(new) and
@@ -184,8 +210,16 @@ def compare(records, progress):
     current = _collect(sources, progress)
     guard(current)
     keys = changes(records, current)
-    old = {name: value for key in keys for row in records[key] for name, value in row["files"].items()}
-    new = {name: value for key in keys for row in current[key] for name, value in row["files"].items()}
+
+    def members(snapshot):
+        entries = {}
+        for key in keys:
+            for row in snapshot[key]:
+                entries.update(row["files"])
+                entries.update(dict.fromkeys(row.get("directories", ())))
+        return entries
+
+    old, new = members(records), members(current)
     diff = dict(added=new.keys() - old.keys(), missing=old.keys() - new.keys(),
                 changed={k for k in old.keys() & new.keys() if old[k] != new[k]})
     return dict(same_inputs=not keys, input_changes=len(keys), changed_inputs=keys,

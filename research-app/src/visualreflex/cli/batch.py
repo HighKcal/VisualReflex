@@ -6,9 +6,10 @@ from collections import Counter
 from hashlib import sha256
 from pathlib import Path
 import re
+import stat
 
 from ..dataset import digest
-from ..media import check_files, file_hash, file_identity, quiet
+from ..media import check_files, file_hash, file_identity, quiet, stat_identity
 from ..project import Project, batch_destination, new_output, now
 from . import batch_inputs as inputs
 from .common import Help, Problem, classify, encode, new_path, read_json, state
@@ -125,17 +126,16 @@ def _save(path, body):
 
 
 def _tree(folder, progress, stamps=None, expected=None):
-    if folder.is_symlink() or not folder.is_dir():
-        raise ValueError(f"결과 폴더가 없거나 링크입니다. {folder}")
     files = {}
     if stamps is not None:
         stamps[folder] = file_identity(folder)
-    for path in sorted(folder.rglob("*")):
-        if path.is_symlink() or not (path.is_file() or path.is_dir()):
+    for path in inputs.tree_members(folder):
+        info = path.lstat()
+        if not (stat.S_ISREG(info.st_mode) or stat.S_ISDIR(info.st_mode)):
             raise ValueError(f"출력 파일 종류를 확인하세요. {path}")
         if stamps is not None:
-            stamps[path] = file_identity(path)
-        files[str(path.relative_to(folder))] = file_hash(path, progress) if path.is_file() else None
+            stamps[path] = stat_identity(info)
+        files[str(path.relative_to(folder))] = file_hash(path, progress) if stat.S_ISREG(info.st_mode) else None
     if expected and any(files.get(k) != v for k, v in expected.items()):
         raise Problem("invalid_run", f"응답 또는 생성 파일이 저장 중 변경되거나 사라졌습니다. {folder}", exit=5,
                       hint="실제 저장한 결과를 확인하고 남은 작업만 새 폴더에 실행하세요.")
@@ -268,6 +268,7 @@ def verify(ctx, args):
     if report["format"] == FORMAT:
         comparison["inputs_sha256"] = report["inputs_sha256"]
         try:
+            inputs.require_layout(report["inputs"], frozen)
             comparison.update(inputs.compare(report["inputs"], ctx.progress))
             changed = comparison["changed_inputs"]
             comparison["resumable"] = bool(report["resumable"] and same_state and not frozen.intersection(changed))
@@ -275,9 +276,11 @@ def verify(ctx, args):
                 comparison["changed_inputs"] = changed[:5]
         except (OSError, Problem, ValueError) as exc:
             comparison.update(same_inputs=False, input_error=str(exc))
+            if isinstance(exc, Problem) and exc.hint:
+                comparison["hint"] = exc.hint
         except (KeyError, TypeError, AttributeError) as exc:
             raise Problem("invalid_run", "회차의 외부 입력 기록 형식이 잘못됐습니다.", exit=5) from exc
-        if not comparison["same_inputs"]:
+        if not comparison["same_inputs"] and "hint" not in comparison:
             comparison["hint"] = "외부 입력이 바뀌었거나 읽을 수 없습니다. 사용 전 batch check --details로 대조하세요."
     _unchanged(stamps)
     return dict(out=folder, valid=True, attempts=report["attempt"], pinned=args.sha256 is not None, **counts,
@@ -361,7 +364,7 @@ def _step(ctx, job, work, completed, expected, records, outputs):
             if values.get("out") is not None:
                 folder = work / "files"
                 outputs[folder] = file_identity(folder)
-                outputs.update((path, file_identity(path)) for path in folder.rglob("*"))
+                outputs.update((path, file_identity(path)) for path in inputs.tree_members(folder))
         except Exception as exc:
             if isinstance(exc, Problem) and exc.code == "inputs_changed":
                 raise
@@ -401,6 +404,7 @@ def _run(ctx, args):
     if args.resume:
         folder = _folder(args.out)
         last, completed, frozen, stamps = _history(ctx, folder, digest(plan))
+        inputs.require_layout(last["inputs"], frozen)
         inputs.guard(records)
         _unchanged(stamps)
         changes = inputs.changes(last["inputs"], records)

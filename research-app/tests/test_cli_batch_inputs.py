@@ -14,10 +14,11 @@ from test_cli_batch import jobs
 from visualreflex.cli import batch, batch_inputs
 from visualreflex.cli.common import Context, Problem
 from visualreflex.cli.main import catalogue, invoke
-from visualreflex.dataset import digest, plan
+from visualreflex.dataset import Policy, digest, plan
 from visualreflex.exchange import export_research
 from visualreflex.media import file_hash
 from visualreflex.releases import freeze
+from visualreflex.streams import export_stream
 
 
 class BatchInputsTests(CliCase):
@@ -179,6 +180,118 @@ class BatchInputsTests(CliCase):
         self.assertNotIn("literal", result["inputs"])
         self.assertEqual({key: sum(len(row["files"]) for row in rows) for key, rows in result["inputs"].items()},
                          dict(motion=1, render=1, clock=1, sync=1, queue=1, frames=2, labels=3, verify=2, release=2))
+
+    def test_stream_directory_changes_block_reuse_even_with_a_fresh_confirmation(self):
+        version = freeze(self.p, "연속", plan(self.p, Policy(task="stream")))
+        folder = self.root / "연속.vrstream"
+        pin = export_stream(self.p, version, folder)["manifest_sha256"]
+        verify = ("stream", "verify", version, folder.name, "--sha256", pin)
+        spec = jobs(("proof", *verify), ("clip", "video", "inspect", "clip.mov"),
+                    ("rename", "project", "rename", "완료"))
+        run = ("batch", "run", spec, "--out", self.out, "--apply", "--confirm")
+        before = self.check(spec)
+        result = self.cli(*run, before["confirmation"], status=7)["error"]["details"]
+        check = ("batch", "verify", self.out, "--sha256", result["latest_sha256"])
+        self.assertTrue(self.cli(*check)["result"]["same_inputs"])
+        inputs = folder / "inputs"
+        extra = inputs / "추가"
+        empty = next(split for split in inputs.iterdir() if not any(split.iterdir()))
+        extra.mkdir()
+        self.assertEqual(self.cli(*verify, status=5)["error"]["code"], "stream_invalid")
+        current = self.check(spec)
+        self.assertNotEqual(current["confirmation"], before["confirmation"])
+        self.assertEqual(current["input_files"], before["input_files"])
+        report = self.cli(*check)["result"]
+        self.assertTrue(report["valid"] and report["pinned"])
+        self.assertFalse(report["same_inputs"] or report["resumable"])
+        self.assertEqual(report["changed_inputs"], ["proof"])
+        self.assertEqual(report["input_differences"]["added"], dict(count=1, examples=[str(extra)]))
+        extra.rmdir()
+        empty.rmdir()
+        self.cli(*verify, status=5)
+        report = self.cli(*check)["result"]
+        self.assertEqual(report["input_differences"]["missing"], dict(count=1, examples=[str(empty)]))
+        movie(self.root / "clip.mov")
+        error = self.cli(*run, self.check(spec)["confirmation"], "--resume", status=4)["error"]
+        self.assertEqual(error["details"]["blocked"], ["proof"])
+        self.assertFalse((self.out / "000002").exists())
+        self.assertEqual(self.cli("project", "status")["project"]["name"], self.p.name)
+        empty.mkdir()
+        resumed = self.cli(*run, self.check(spec)["confirmation"], "--resume")
+        self.assertEqual([row["id"] for row in resumed["result"]["steps"]], ["clip", "rename"])
+        self.assertEqual(resumed["project"]["name"], "완료")
+
+    def test_stream_output_directories_are_covered_by_the_producer_receipt(self):
+        version = freeze(self.p, "연속", plan(self.p, Policy(task="stream")))
+        spec = jobs(("export", "stream", "export", version, "--out", "입력"),
+                    ("proof", "stream", "verify", version, "@export.out"),
+                    ("clip", "video", "inspect", "clip.mov"))
+        run = ("batch", "run", spec, "--out", self.out)
+        result = self.cli(*run, status=7)["error"]["details"]
+        self.assertEqual(result["succeeded"], 2)
+        folder = self.out / "000001/export/files/입력"
+        (folder / "inputs/extra").mkdir()
+        check = ("batch", "verify", self.out, "--sha256", result["latest_sha256"])
+        self.assertEqual(self.cli(*check, status=5)["error"]["code"], "invalid_run")
+        movie(self.root / "clip.mov")
+        self.assertEqual(self.cli(*run, "--resume", status=5)["error"]["code"], "invalid_run")
+        self.assertFalse((self.out / "000002").exists())
+
+    def test_verification_folders_cannot_be_links_even_when_given_a_manifest(self):
+        folder = self.root / "자료"
+        folder.mkdir()
+        for name in ("manifest.json", "frames.json"):
+            (folder / name).write_text("{}")
+        link = self.root / "링크"
+        link.symlink_to(folder)
+        for command in (("stream", "verify", "version", link.name),
+                        ("release", "verify", "version", link.name),
+                        ("frame", "verify", self.a, "링크/frames.json"),
+                        ("review", "verify", "링크/manifest.json")):
+            with self.subTest(command=command):
+                error = self.cli("batch", "check", jobs(("proof", *command)), status=2)["error"]
+                self.assertIn("링크", error["message"])
+
+    def test_missing_layout_in_earlier_receipt_allows_verification_but_not_reuse(self):
+        version = freeze(self.p, "연속", plan(self.p, Policy(task="stream")))
+        export_stream(self.p, version, self.root / "연속")
+        spec = jobs(("proof", "stream", "verify", version, "연속"), ("clip", "video", "inspect", "clip.mov"))
+        run = ("batch", "run", spec, "--out", self.out)
+        result = self.cli(*run, status=7)["error"]["details"]
+        path = Path(result["report"])
+        report = json.loads(path.read_text())
+        del report["inputs"]["proof"][0]["directories"]
+        report["inputs_sha256"] = digest(report["inputs"])
+        del report["sha256"]
+        report["sha256"] = digest(report)
+        path.write_text(json.dumps(report))
+        check = ("batch", "verify", self.out, "--sha256", report["sha256"])
+        old = self.cli(*check)["result"]
+        self.assertTrue(old["valid"] and old["pinned"])
+        self.assertFalse(old["same_inputs"] or old["resumable"])
+        self.assertIn("하위 폴더", old["input_error"])
+        movie(self.root / "clip.mov")
+        error = self.cli(*run, "--resume", "--confirm", self.check(spec)["confirmation"], status=4)["error"]
+        self.assertEqual(error["details"]["blocked"], ["proof"])
+        self.assertIn("새 폴더", error["hint"])
+        self.assertFalse((self.out / "000002").exists())
+        Path(report["steps"][0]["response"]).write_text("{}")
+        self.cli(*check, status=5)
+
+    def test_research_tree_guard_detects_empty_directory_without_rehashing(self):
+        folder = self.root / "판본"
+        folder.mkdir()
+        (folder / "dataset.json").write_text("{}")
+        spec = jobs(("first", "release", "verify", "version", folder.name),
+                    ("second", "release", "verify", "version", folder.name))
+        args = catalogue().parse_args(["batch", "check", spec, "--details"])
+        with chdir(self.root), patch.object(batch_inputs, "file_hash", wraps=file_hash) as calls:
+            result = invoke(Context(self.p.root), args, {})
+            (folder / "new").mkdir()
+            with self.assertRaises(Problem) as changed:
+                batch_inputs.guard(result["inputs"])
+        self.assertEqual(changed.exception.code, "inputs_changed")
+        self.assertEqual((result["input_files"], calls.call_count), (1, 1))
 
     def test_recheck_required_for_failed_existing_file_and_changed_read_confirm(self):
         broken = self.root / "영상.mov"
