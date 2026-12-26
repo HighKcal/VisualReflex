@@ -46,6 +46,8 @@
 
 Studio에서 위치·구간·선택을 그대로 두고 창을 닫으면 같은 화면 상태를 다시 쓰지 않는다. 실제 위치나 구간, 선택한 북마크가 바뀌어 저장되면 프로젝트 변경이다. GUI를 닫고 `batch verify`의 `same_state`와 `resumable`을 확인한다. 구판에서 이미 상태가 바뀐 회차는 무리하게 재개하지 않고 남은 단계만 새로 검사한다.
 
+WAL 모드에서 데이터 변경이 없는 Studio 연결을 닫을 때는 [SQLite의 자동 체크포인트](https://sqlite.org/c3ref/c_dbconfig_defensive.html#sqlitedbconfignockptonclose)를 억제한다. [Python의 SQLite 설정 상수](https://docs.python.org/3.12/library/sqlite3.html#sqlite3.SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE)가 있는 빌드에 적용한다. 이 기능이 없거나 외부 프로그램이 체크포인트를 실행하면 논리 내용이 같아도 파일 지문이 바뀌어 재개가 보류될 수 있다. 상태를 맞추려고 WAL 파일을 지우지 않는다.
+
 | 관측 | 처리 |
 |---|---|
 | `confirmation_required` | 목록·대상·원장 상태와 외부 입력을 대조한다. 변경이 의도한 것인지 확인하고 `batch check`를 반복해 새 지문을 사용한다. |

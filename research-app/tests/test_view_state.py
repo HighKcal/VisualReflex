@@ -1,5 +1,8 @@
 """Check batch recovery after visiting a project in the real Qt viewer."""
 
+from contextlib import closing
+import sqlite3
+
 from cli_support import CliCase
 from test_cli_batch import jobs
 from test_studio import StudioCase
@@ -91,3 +94,32 @@ class ViewStateTests(StudioCase, CliCase):
         self.assertEqual(run("--resume", status=4)["error"]["code"], "state_changed")
         self.assertEqual(len(self.p.marks(asset)), 1)
         self.assertEqual(len(self.p.assets()), 1)
+
+    def test_reading_committed_wal_preserves_resume_and_real_write_still_invalidates(self):
+        asset = self.p.import_video(self.clip(count=6))
+        self.w.home()
+        self.p.save_work(asset, "view", [0, 0, 6, None])
+        with closing(sqlite3.connect(self.p.db_path)) as db:
+            self.assertEqual(db.execute("PRAGMA journal_mode=WAL").fetchone()[0], "wal")
+        run, missing, out, sha = self.partial_batch(asset, 1)
+        before = state(self.p)
+        self.assertIsNotNone(self.p.catalog_stamp()[1])
+        self.w.set_project(self.p.root)
+        self.ready(0)
+        self.w.home()
+        self.assertEqual(before, state(self.p))
+        self.p.save_work(asset, "view", [0, 0, 6, None])
+        self.assertEqual(before, state(self.p))
+        self.assertTrue(self.cli("batch", "verify", out, "--sha256", sha)["result"]["resumable"])
+        self.clip(variant=1, count=7).rename(missing)
+        self.assertTrue(run("--resume")["result"]["complete"])
+
+        run, missing, out, sha = self.partial_batch(asset, 2)
+        self.w.set_project(self.p.root)
+        self.ready(0)
+        self.v.seek(2)
+        self.ready(2)
+        self.w.home()
+        self.assertFalse(self.cli("batch", "verify", out, "--sha256", sha)["result"]["resumable"])
+        self.assertEqual(run("--resume", status=4)["error"]["code"], "state_changed")
+        self.assertEqual(len(self.p.marks(asset)), 2)

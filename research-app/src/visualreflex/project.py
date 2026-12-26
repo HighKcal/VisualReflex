@@ -381,7 +381,13 @@ class Project:
                 # Publication has succeeded. This observer must never signal rollback.
                 self._after_commit(conn)
         finally:
-            conn.close()
+            try:
+                # The last read or unchanged save in Studio must not checkpoint
+                # an earlier CLI write and invalidate its DB + WAL token.
+                if not self.read_only and not conn.total_changes and hasattr(sqlite3, "SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE"):
+                    conn.setconfig(sqlite3.SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, True)
+            finally:
+                conn.close()
 
     def rows(self, sql: str, args=()) -> list[dict]:
         with self.db() as db:
