@@ -90,15 +90,19 @@ def save_decision(project: Project, a: str, b: str, decision: str | None, note: 
         return _pair(db, *pair.key)
 
 
-def known_pairs(project: Project) -> list[Candidate]:
+def known_pairs(project: Project, *, cross_split=None) -> list[Candidate]:
     """List file identities and all saved reviews without opening the video files."""
     with project.db() as db:
         links = {(r["a"], r["b"]): r for r in db.execute("SELECT * FROM duplicate_links")}
         exact = {tuple(r) for r in db.execute("""
             SELECT a.id,b.id FROM assets a JOIN assets b ON a.sha256=b.sha256 COLLATE NOCASE AND a.id<b.id
         """)}
+    pairs = exact | links.keys()
+    if cross_split is not None:
+        pairs = {(a, b) for a, b in pairs if a in cross_split and b in cross_split
+                 and cross_split[a] != cross_split[b]}
     return [_review(a, b, (a, b) in exact, links.get((a, b)))
-            for a, b in sorted(exact | links.keys(), key=lambda p: (p not in exact, p))]
+            for a, b in sorted(pairs, key=lambda p: (p not in exact, p))]
 
 
 @dataclass(slots=True)
@@ -255,11 +259,15 @@ def compare_pair(project: Project, a: str, b: str, progress: Progress = quiet) -
     return pair if pair.samples else replace(pair, samples=_relative(project, pair))
 
 
-def find_duplicates(project: Project, progress: Progress = quiet) -> list[Candidate]:
-    """Search all indexed assets, including archived, reference and derived footage."""
+def find_duplicates(project: Project, progress: Progress = quiet, *, cross_split=None) -> list[Candidate]:
+    """Search all indexed assets or only pairs across the requested input splits."""
     rows = project.rows("SELECT id,sha256 FROM assets ORDER BY id")
+    if cross_split is not None:
+        rows = [r for r in rows if r["id"] in cross_split]
+        if len(set(cross_split.values())) < 2:
+            return []
     progress("등록 지문 대조", 0, len(rows))
-    known = {p.key: p for p in known_pairs(project)}
+    known = {p.key: p for p in known_pairs(project, cross_split=cross_split)}
     if len({a["sha256"].lower() for a in rows}) <= 1:
         return list(known.values())
     clips = {}
@@ -270,6 +278,8 @@ def find_duplicates(project: Project, progress: Progress = quiet) -> list[Candid
     found = []
     for i, (a, b) in enumerate(combinations(clips, 2)):
         progress("시간순 표본 대조", i, total)
+        if cross_split is not None and cross_split[a] == cross_split[b]:
+            continue
         pair = known.get((a, b)) or Candidate(a, b)
         if not pair.locked:
             pair = _compare(pair, clips[a], clips[b])

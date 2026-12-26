@@ -98,6 +98,16 @@ p="$work/연습.vrstudio"
 
 ### 중복 후보와 결정
 
+이미 고정한 판본은 `release list`에서 `id`를 찾아 `version`에 넣는다. 판본에 실제로 입력된 영상 중 서로 다른 분할에 걸친 쌍만 조회할 수 있다.
+
+```sh
+./scripts/vr -p "$p" --json duplicates list --cross-split "$version" --scan --pending --details
+```
+
+`snapshot_sha256`과 `inputs`는 판본 지문과 분할별 입력 영상 수다. `--pending`을 적용하면 미결만 남는다. `total`, `pending_count`와 `by_kind`는 필터를 적용한 전체, `items`는 현재 페이지다. 각 쌍의 `a_split`과 `b_split`, 원본의 표본 순번을 함께 확인한다. 조건을 맞춘 새 모의 판본에서도 배경·크기·움직임이 비슷한 후보가 나올 수 있다.
+
+분할과 입력 목록은 고정 시점, 이름·세션·중복 결정과 지문 색인은 현재 프로젝트 기준이다. 사건 과제에서도 선택된 **영상 전체**를 비교하므로 실제 반출한 구간 바깥이 비슷할 수도 있다. `--scan`을 빼면 등록 파일 일치와 저장된 결정만 찾는다. 후보가 없더라도 미검출·외부 편집·다른 촬영 각도의 가능성이 있다. [현재 분할과 과거 노출](SPLIT.md) 및 `release check`도 확인한다. 참조 전용 영상, 제외된 촬영본과 파생본까지 살필 때는 아래처럼 프로젝트 전체를 검사한다.
+
 ```sh
 ./scripts/vr -p "$p" --json duplicates list --scan --pending --details
 ./scripts/vr -p "$p" --json duplicates compare '모의 01 · 접촉과 반사' '모의 01 · 좌우 반전'

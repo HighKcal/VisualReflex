@@ -285,6 +285,49 @@ class DatasetCliTests(CliCase):
         self.cli("duplicates", "decide", b, a, "clear", "--apply", "--expected-updated", saved["updated"])
         self.assertEqual(self.cli("duplicates", "list")["result"]["total"], 0)
 
+    def test_cross_split_uses_frozen_inputs_but_current_decisions(self):
+        a, b, ref = (self.original(i) for i in range(3))
+        self.p.update(ref, role="reference")
+        for asset, event in ((a, "A"), (b, "B"), (ref, "A")):
+            self.approved(asset, event)
+        key = freeze(self.p, "두 분할", plan(self.p, assignment={a: "train", b: "test", ref: "train"}))
+        self.assertIn(ref, snapshot(self.p, key)["exposure"])
+        self.original(3)  # Not present in the frozen catalog.
+        command = ("duplicates", "list", "--cross-split")
+        self.cli(*command, "미등록", status=3)
+        self.assertEqual(self.cli(*command, key)["result"]["total"], 0)
+        result = self.cli(*command, "두 분할", "--scan", "--details", "--pending")["result"]
+        self.assertEqual((result["version"], result["snapshot_sha256"]), (key, versions(self.p)[0]["sha256"]))
+        self.assertEqual(result["inputs"], {"train": 1, "val": 0, "test": 1})
+        self.assertEqual((result["total"], result["pending_count"]), (1, 1))
+        pair, = result["items"]
+        self.assertTrue(pair["samples"])
+        self.assertEqual({pair["a"]: pair["a_split"], pair["b"]: pair["b_split"]}, {a: "train", b: "test"})
+        self.cli("duplicates", "decide", a, b, "separate", "--note", "다른 촬영", "--apply")
+        current = self.cli(*command, key)["result"]
+        self.assertEqual((current["pending_count"], current["items"][0]["decision"]), (0, "separate"))
+        self.assertEqual(self.cli(*command, key, "--scan", "--pending")["result"]["total"], 0)
+        with self.p.db(True) as db:
+            db.execute("UPDATE assets SET sha256=? WHERE id=?", ("a" * 64, b))
+        self.assertEqual(self.cli(*command, key, status=5)["error"]["code"], "invalid_release")
+
+    def test_stream_cross_split_counts_unlabelled_assets_and_paginates_after_filter(self):
+        a, b, c = (self.original(i) for i in range(3))
+        splits = {a: "train", b: "test", c: "train"}
+        key = freeze(self.p, "연속", plan(self.p, Policy(task="stream"), assignment=splits))
+        for x, y in ((a, c), (a, b), (b, c)):
+            self.cli("duplicates", "decide", x, y, "separate", "--apply")
+        command = ("duplicates", "list", "--cross-split", key)
+        result = self.cli(*command, "--limit", 1)["result"]
+        self.assertEqual((result["total"], result["next_offset"], result["by_kind"]), (2, 1, {"manual": 2}))
+        self.assertEqual(result["inputs"], {"train": 2, "val": 0, "test": 1})
+        second = self.cli(*command, "--offset", 1)["result"]
+        both = self.cli(*command, "--scan")["result"]
+        for rows in (result["items"] + second["items"], both["items"]):
+            self.assertEqual({frozenset((r["a"], r["b"])) for r in rows},
+                             {frozenset((a, b)), frozenset((b, c))})
+            self.assertTrue(all(r["a_split"] != r["b_split"] for r in rows))
+
     def test_duplicate_details_show_direct_parent_and_requested_order(self):
         a, _, _, _, mirror, _ = self.scenario()
         listed = self.cli("duplicates", "list", "--scan", "--pending", "--details")["result"]

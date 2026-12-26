@@ -6,7 +6,7 @@ import json
 
 from . import fitness_time as timing
 from .capture import validate_capture
-from .dataset import Plan, digest, plan, read_snapshot
+from .dataset import Plan, digest, plan, read_snapshot, snapshot_inputs
 from .distribution import distribution
 from .edit import Recipe
 from .labels import identity
@@ -432,13 +432,9 @@ def fitness(project, selection, *, min_groups=None, min_events=None, min_before_
     with project.db() as db:
         live = View(db)
         view = View(snapshot=selection) if frozen else live
-        if not frozen:
-            inputs = selection.inputs
-        elif stats.policy.task == "stream":
-            inputs = set(selection["stream_inputs"])
+        inputs = snapshot_inputs(selection) if frozen else selection.inputs
+        if frozen and stats.policy.task == "stream":
             warnings = warnings + view.log.availability(inputs)[1]
-        else:
-            inputs = {view.latest[k]["asset"] for k in included}
         if frozen and stats.policy.task != "stream":
             for key in sorted(inputs):
                 if digest(view.truth(key, included)) != digest(live.truth(key, included)):

@@ -339,6 +339,14 @@ def read_snapshot(row):
     raise ValueError("저장한 판본의 내용 지문이나 식별자가 다릅니다.")
 
 
+def snapshot_inputs(value):
+    """Actual input videos, excluding evidence-only members of assigned groups."""
+    if value["policy"]["task"] == "stream":
+        return set(value["stream_inputs"])
+    owners = {row["id"]: row["asset"] for row in value["tables"]["annotations"]}
+    return {owners[key] for key in value["included"]}
+
+
 def latest_release(db):
     row = db.execute("SELECT * FROM releases ORDER BY rowid DESC LIMIT 1").fetchone()
     anchor = db.execute("SELECT value FROM settings WHERE key='release_head'").fetchone()

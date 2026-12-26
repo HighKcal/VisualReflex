@@ -6,7 +6,7 @@ from collections import defaultdict
 import json
 
 from .capture import _fingerprint
-from .dataset import digest, read_snapshot
+from .dataset import digest, read_snapshot, snapshot_inputs
 from .labels import _Context, _current, identity
 from .media import EDIT_TAG, Index, check_files, quiet
 from .project import Conflict, unpack
@@ -529,11 +529,7 @@ def register_use(project, release, actor, split, purpose, experiment):
         saved = db.execute("SELECT * FROM releases WHERE id=?", (release,)).fetchone()
         require(saved, "고정한 판본이 없습니다.")
         value = read_snapshot(saved)
-        inputs = value.get("stream_inputs")
-        if inputs is None:
-            labels = set(value["included"])
-            inputs = {r["asset"] for r in value["tables"]["annotations"] if r["id"] in labels}
-        assets = sorted(a for a in inputs if value["assignment"][a] == split)
+        assets = sorted(a for a in snapshot_inputs(value) if value["assignment"][a] == split)
         require(assets, "선택한 분할에 사용한 입력이 없습니다.")
         data = dict(release=release, fingerprint=saved["sha256"], split=split, purpose=purpose,
                     experiment=experiment, inputs=assets)
