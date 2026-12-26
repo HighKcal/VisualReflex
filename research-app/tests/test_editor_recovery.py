@@ -23,6 +23,7 @@ from visualreflex.effects import Look
 from visualreflex.media import Reader
 from visualreflex.motion import Box
 from visualreflex.project import Project, dumps
+from visualreflex.registration import PlateFit
 from visualreflex.render import render
 from visualreflex.ui import editor, jobs
 from visualreflex.ui.editor import Editor, SeriesDialog
@@ -750,6 +751,19 @@ class EditorRecovery(unittest.TestCase):
         self.assertIn("배경만", d.readout.text())
         d.set_motion(None)
         self.assertFalse(d.quality_btn.isEnabled() or d.next_review.isEnabled())
+
+    def test_inspect_path_distinguishes_extraction_from_removal(self):
+        d = self.series_editor()
+        # Source 7 samples donor 4 on this VFR grid starting at ordinal 1.
+        fit = PlateFit(1, 8, ((0, 0),) * 16, (4,))
+        d.set_motion(replace(d.motion, tempo="1/2", alignment=fit, difference=None))
+        d.stride.setValue(2)
+        d.quality_btn.click()
+        self.app.processEvents()
+        self.assertIn("주변 보간 0장", d.quality_note.text())
+        self.assertIn("물체 · 빈 배경 없이 분리 · 직접 제외 1장", d.quality_note.text())
+        self.assertIn(3, d.review_ordinals)
+        self.assertEqual(d.tabs.currentWidget().horizontalScrollBar().maximum(), 0)
 
     def test_motion_series_keyboard_preflight_reopen_and_render_mapping(self):
         d = self.series_editor()

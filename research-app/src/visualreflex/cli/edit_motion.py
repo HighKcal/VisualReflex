@@ -96,7 +96,8 @@ def read_motion(ctx, value, asset, index, start, stop):
     if align is not None:
         fit = register_plate(ctx.project, asset, motion, start, stop, align, ctx.progress)
         require(not fit.rejected or fallback,
-                f"배경 정렬 {fit.rejected}장 보류. 보간을 허용하려면 차분을 끄고 allow_inpaint를 true로 설정하세요.")
+                f"배경 정렬 {fit.rejected}장 보류. 주변 보간과 빈 배경 없는 물체 분리를 허용하려면 "
+                "차분을 끄고 allow_inpaint를 true로 설정하세요.")
         motion = replace(motion, alignment=replace(fit, omitted=tuple(sorted(omitted))))
         motion.validate(index.timeline, start, stop)
     return motion

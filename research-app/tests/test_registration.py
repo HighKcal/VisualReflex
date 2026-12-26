@@ -279,6 +279,9 @@ class RegistrationTests(unittest.TestCase):
         self.assertIn("직접 제외", record.frame(2)["plate_shift"])
         self.assertEqual(record.frame(1)["foreground_ordinal"], 2)
         self.assertIn("직접 제외", record.frame(1)["foreground_plate_shift"])
+        self.assertIn("분리용 정렬 보류", record.frame(1)["foreground_plate_shift"])
+        self.assertNotIn("주변 보간", record.frame(1)["foreground_plate_shift"])
+        self.assertIn("주변 보간", record.frame(2)["plate_shift"])
         with patch("visualreflex.edit.match_plate", side_effect=AssertionError("다시 맞추면 안 됩니다.")):
             other = reproduce(p, child)
             self.assertEqual(p.index(child).signatures, p.index(other).signatures)

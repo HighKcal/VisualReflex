@@ -604,9 +604,11 @@ class Editor(QDialog):
                       f"일부 잘림 {q['clipped_frames']}장 · 화면 밖 {q['outside_frames']}장",
                       f"일부 가림 {q['partially_masked_frames']}장 · 전체 가림 {q['fully_masked_frames']}장",
                       f"목표 크기 최대 {q['max_axis_scale']:.2f}배"]
-        lines.append(f"주변 보간 {q['inpaint_frames']}장")
-        for reason, count in q["alignment_fallbacks"].items():
-            lines.append(f"배경 정렬 보류 · {REASONS[reason]} {count}장")
+        lines.append(f"주변 보간 {q['inpaint_frames']}장 · 정렬 보류 출력 {q['alignment_fallback_frames']}장")
+        for role, key in (("복원 · 주변 보간", "alignment_fallbacks"),
+                          ("물체 · 빈 배경 없이 분리", "object_alignment_fallbacks")):
+            for reason, count in q[key].items():
+                lines.append(f"{role} · {REASONS[reason]} {count}장")
         lines.append("시각과 박스 기준입니다. 다음 확인 장에서 추적 이탈, 잔상, 가림과 경계를 직접 살펴보세요.")
         self.quality_note.setText("\n".join(lines))
         self.quality_note.show()

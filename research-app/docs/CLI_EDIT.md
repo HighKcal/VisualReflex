@@ -76,10 +76,13 @@ V=Throwing-slowmotion-man2013.ogv
 | `source_skipped`, `source_repeated`, `object_skipped`, `object_repeated` | 배경 원본과 물체 원본에서 각각 사용하지 않은 입력 순번 수, 동일 순번을 다시 쓴 출력 장수다. 빠르게 한 뒤 FPS를 고정하면 끝 장도 빠질 수 있다. |
 | `path_complete`, `last_object_ordinal`, `object_frames`, `background_only_frames` | 마지막 물체 표본이 구간 끝 장까지 도달했는지, 마지막으로 쓴 물체의 입력 순번, 물체 표본이 있는 장수와 없는 장수다. 경로 중간 생략은 따로 확인한다. 제거만은 경로 도달 여부가 `null`이다. |
 | `box_visible_frames`, `first_visible_output`, `last_visible_output` | 자른 뒤 보호 영역과 검은 가림 밖에 목표 박스가 조금이라도 남은 장수와 첫·끝 출력 순번이다. `clipped_frames`는 일부 잘림, `outside_frames`는 완전 이탈이다. 남은 영역의 가림은 `partially_masked_frames`, `fully_masked_frames`로 센다. 일부 잘림과 가림은 한 장에 동시에 생길 수 있다. |
-| `max_axis_scale`, `inpaint_frames`, `alignment_fallbacks` | 화면 효과 전 물체 원본 박스 대비 목표 박스의 가로·세로 배율 중 최댓값, 주변 보간을 선택한 출력 장수, 정렬 대신 보간한 사유별 장수다. 확대와 복원은 경계·무늬를 직접 본다. |
-| `review_ordinals` | 시작·중간·끝, 가장 큰 배율, 가림·잘림·보간·배경만 나오는 구간의 첫·끝 부근을 고른 **출력 순번**이다. `edit preview --at`에 한 번에 하나씩 넣는다. 전 장 검수는 별도다. |
+| `max_axis_scale`, `inpaint_frames`, `alignment_fallbacks` | 화면 효과 전 물체 원본 박스 대비 목표 박스의 가로·세로 배율 중 최댓값, 주변 보간을 선택한 출력 장수, 복원용 정렬을 보류한 사유별 출력 장수다. 빈 배경을 처음부터 쓰지 않아도 주변 보간을 선택할 수 있다. |
+| `object_alignment_fallbacks`, `alignment_fallback_frames` | 물체 장의 정렬 보류로 빈 배경 없이 분리한 사유별 출력 장수와, 복원·분리 중 하나라도 정렬을 보류한 출력 장수다. 한 장에서 두 역할이 겹치면 총계에 한 번만 포함한다. |
+| `review_ordinals` | 시작·중간·끝, 가장 큰 배율, 가림·잘림·보간·배경만 나오는 구간과 역할별 정렬 보류 사유의 첫·끝 부근을 고른 **출력 순번**이다. `edit preview --at`에 한 번에 하나씩 넣는다. 전 장 검수는 별도다. |
 
 위 예시의 출력 순번 25는 원본·물체 순번 300이고 표시 시작은 5/12초다. 같은 원본 구간의 물체만 2배속인 조건은 출력 순번 12에 물체 299, 13에는 물체 없음이다. [직계 편집본 비교](CLI_REVIEW.md)에서 기준 영상에 원본을 지정할 때는 출력 순번을 대응하는 원본 순번으로 바꾼다. 예를 들어 `--mode source --frames 287,288,300`으로 소실 전후와 끝을 비교한다.
+
+물체만 1/2배속, `--stride 2`인 등간격 영상에서 출력 순번 5가 배경 10과 물체 5를 쓸 수 있다. 5만 정렬에 실패하면 `inpaint_frames`가 0이어도 `object_alignment_fallback` 경고가 뜬다. `edit preview --at 5`의 `removal_shift`와 `object_shift`를 각각 확인한다. 복원 쪽 경고는 `removal_alignment_fallback`이다. 물체가 끝났거나 목표가 원본 화면 밖이면 분리하지 않는다. 반대로 나중에 자르거나 가려도 분리 단계는 실행될 수 있다. 장수는 처리 선택을 나타낸다. 화소 변화나 결함 여부는 실제 영상에서 확인한다.
 
 ### 미리보기의 시각과 박스 읽기
 

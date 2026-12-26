@@ -139,7 +139,8 @@ class _Record:
                         if frame is not None:
                             step = self.fit.step(frame)
                             if isinstance(step, str):
-                                result[name] = f"주변 보간 · {REASONS[step]}"
+                                action = "주변 보간" if name == "plate_shift" else "분리용 정렬 보류"
+                                result[name] = f"{action} · {REASONS[step]}"
                             else:
                                 result[name] = f"X {step[0]:+d}  Y {step[1]:+d}"
             if len(self.chain) > 1:
@@ -559,7 +560,7 @@ class Inspector(QDialog):
                 if r.fit:
                     fit = r.fit
                     layout.addWidget(_text(f"빈 배경 위치 맞춤  ·  탐색 ±{fit.radius}px  ·  "
-                                           f"맞춤 {len(fit.steps) - fit.rejected}장  ·  주변 보간 {fit.rejected}장"))
+                                           f"원본 맞춤 {len(fit.steps) - fit.rejected}장  ·  정렬 보류 {fit.rejected}장"))
                     if len(fit.steps) > 100:
                         preview["alignment"] = f"{len(fit.steps):,}장 · 전체 값은 정보 JSON에 저장"
                 for key in ("observed", "target", "methods"):

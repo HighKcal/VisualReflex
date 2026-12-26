@@ -8,7 +8,7 @@ from dataclasses import replace
 from .edit import MotionRenderer, Recipe, rate
 from .effects import Geometry
 from .media import Cancelled, Index, Progress, quiet
-from .motion import Box, interpolate
+from .motion import Box, _region, interpolate
 from .project import Project, title
 from .render import _schedule
 from .timing import Timeline
@@ -136,9 +136,10 @@ def motion_quality(index: Index, recipe: Recipe, *, progress: Progress = quiet) 
         return None
     t = index.timeline
     schedule, positions = recipe.prepare(t)
-    geometry = recipe.look.resolve(index.meta["width"], index.meta["height"])
+    height, width = index.meta["height"], index.meta["width"]
+    geometry = recipe.look.resolve(width, height)
     total = len(schedule)
-    counts, fallbacks = Counter(), Counter()
+    counts, fallbacks, object_fallbacks = Counter(), Counter(), Counter()
     first, last = {}, {}
     previous_source = last_object = None
     peak, peak_at = 0., 0
@@ -154,12 +155,25 @@ def motion_quality(index: Index, recipe: Recipe, *, progress: Progress = quiet) 
         i = sample.source
         counts["source_repeated"] += i == previous_source
         previous_source = i
-        step = m.alignment.step(i) if m.alignment else None
-        if not m.plate or isinstance(step, str):
-            record("inpaint", j)
-            if step:
-                fallbacks[step] += 1
         donor, _, target = positions.indices(i)
+        # composite() selects a plate independently at the removal and
+        # foreground times. A later crop or cover does not skip the cutout.
+        step = m.alignment.step(i) if m.alignment else None
+        fg = None
+        if m.alignment and donor is not None:
+            fg = step if donor == i else m.alignment.step(donor)
+        restore_failed = isinstance(step, str)
+        cutout_failed = isinstance(fg, str) and all(s.start < s.stop for s in _region(target, (height, width)))
+        if not m.plate or restore_failed:
+            record("inpaint", j)
+        if restore_failed:
+            fallbacks[step] += 1
+            record(("removal", step), j)
+        if cutout_failed:
+            object_fallbacks[fg] += 1
+            record(("object", fg), j)
+        if restore_failed or cutout_failed:
+            counts["alignment_fallback"] += 1
         if donor is None:
             record("background", j)
             continue
@@ -183,6 +197,10 @@ def motion_quality(index: Index, recipe: Recipe, *, progress: Progress = quiet) 
     risks = ("source_skipped", "source_repeated", "object_skipped", "object_repeated",
              "clipped", "outside", "fully_masked", "partially_masked", "inpaint")
     warnings = [flag for flag in risks if counts[flag]]
+    if fallbacks:
+        warnings.append("removal_alignment_fallback")
+    if object_fallbacks:
+        warnings.append("object_alignment_fallback")
     if complete is False:
         warnings.append("path_incomplete")
     if not removal and "background" in first:
@@ -215,7 +233,8 @@ def motion_quality(index: Index, recipe: Recipe, *, progress: Progress = quiet) 
         box_visible_frames=counts["box_visible"], clipped_frames=counts["clipped"],
         outside_frames=counts["outside"], fully_masked_frames=counts["fully_masked"],
         partially_masked_frames=counts["partially_masked"], inpaint_frames=counts["inpaint"],
-        alignment_fallbacks=dict(fallbacks), max_axis_scale=peak or None,
+        alignment_fallbacks=dict(fallbacks), object_alignment_fallbacks=dict(object_fallbacks),
+        alignment_fallback_frames=counts["alignment_fallback"], max_axis_scale=peak or None,
         review_ordinals=sorted(review), warnings=warnings,
         manual_checks=["tracking", "removal_residue", "seams", "silhouette", "occlusion_order"],
     )

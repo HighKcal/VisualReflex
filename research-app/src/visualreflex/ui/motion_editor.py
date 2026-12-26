@@ -560,7 +560,8 @@ class MotionEditor(QDialog):
                 counts += f"\n직접 제외 {len(fit.omitted)}장도 유지합니다. 자동 보류와 겹칠 수 있습니다."
             extra = " 차분 분리는 구간 전체에서 꺼집니다." if self.difference.value() >= 0 else ""
             box = QMessageBox(QMessageBox.Question, "일부 장의 빈 배경을 맞출 수 없습니다.",
-                              f"전체 {len(fit.steps)}장 중 {fit.rejected}장은 주변 픽셀로 복원합니다.\n"
+                              f"원본 {len(fit.steps)}장 중 {fit.rejected}장은 정렬을 보류합니다.\n"
+                              "복원에는 주변 픽셀을 쓰고 물체 분리에는 빈 배경을 쓰지 않습니다.\n"
                               f"{counts}\n\n장마다 복원 방식이 달라져 깜박일 수 있습니다.{extra}", parent=self)
             apply = box.addButton("보간과 함께 적용", QMessageBox.AcceptRole)
             box.setDefaultButton(box.addButton("취소", QMessageBox.RejectRole))
@@ -793,7 +794,7 @@ class MotionEditor(QDialog):
             status = (f"주변 보간 · {REASONS[step]}" if isinstance(step, str)
                       else f"배경에서 X {step[0]:+d}, Y {step[1]:+d} px")
             self.fit_note.setText(f"{self.i+1}장  ·  {status}\n"
-                                  f"맞춤 {len(self.alignment.steps)-self.fit_skips}장  ·  주변 보간 {self.fit_skips}장")
+                                  f"원본 맞춤 {len(self.alignment.steps)-self.fit_skips}장  ·  정렬 보류 {self.fit_skips}장")
         observed = self.pending[self.i][0] if self.i in self.pending else self._box(self.observed)
         target = self._box(self.target)
         on_path = self.tabs.currentIndex() == 1

@@ -14,7 +14,9 @@ from support import sample
 from visualreflex.audit import verify_project
 from visualreflex.cli import edit
 from visualreflex.cli.common import Context, Problem
+from visualreflex.dataset import Policy, plan
 from visualreflex.edit import Recipe
+from visualreflex.fitness import fitness
 from visualreflex.media import Cancelled, Reader
 from visualreflex.project import dumps, pack
 from visualreflex.queuefile import read_queue
@@ -182,6 +184,39 @@ class EditTests(CliCase):
         tail = self.cli("edit", "preview", *args, "--at", 11, "--out", self.root / "end.png")["result"]
         self.assertIsNone(tail["object_pts"])
         self.assertIsNone(tail["insertion_max_rgb_delta"])
+
+    def test_missed_plate_on_skipped_source_still_flags_the_retimed_cutout(self):
+        blank = np.random.default_rng(482).integers(0, 256, (90, 160, 3), np.uint8)
+
+        def frame(i, *_):
+            rgb = blank.copy() if i != 5 else np.full_like(blank, 55)
+            rgb[35:47, 50:64] = [255, 196, 15]
+            return rgb
+
+        with patch("support.sample", return_value=blank):
+            plate = self.original(2)
+        with patch("support.sample", side_effect=frame):
+            source = self.original(3)
+        spec = dict(observed={str(i): [50, 35, 14, 12] for i in (0, 11)},
+                    target={str(i): [90, 35, 14, 12] for i in (0, 11)},
+                    shape="rect", align=12, allow_inpaint=True, plate=[plate, 0], tempo="1/2")
+        item = self.cli("edit", "plan", source, "--motion", dumps(spec), "--stride", 2,
+                        "--out", self.queue)["result"]["items"][0]
+        q = item["motion_quality"]
+        self.assertEqual((q["alignment_fallbacks"], q["object_alignment_fallbacks"]), ({}, {"texture": 1}))
+        info = self.cli("edit", "preview", source, "--queue", self.queue, "--at", 5, "--out", self.image)["result"]
+        self.assertEqual((info["source_ordinal"], info["object_ordinal"]), (10, 5))
+        self.assertEqual((info["removal_shift"], info["object_shift"]), ([0, 0], "texture"))
+        self.assertGreater(info["insertion_max_rgb_delta"], 0)
+        key = self.cli("edit", "render", source, "--queue", self.queue, "--apply")["result"]["items"][0]["id"]
+        self.check_png(info, key)
+        self.assertEqual(q, self.cli("edit", "show", key)["result"]["motion_quality"])
+        self.p.update(key, rights="allowed")
+        self.approved(key, "관측", stop=6, contact=None, outcome="unknown", risk="unknown")
+        report = fitness(self.p, plan(self.p, Policy(composites=True, ratios=(1, 0, 0))))
+        self.assertEqual(q, report["details"]["motion"][0]["quality"])
+        self.assertIn("edit_object_alignment_fallback", report["findings"])
+        self.assertNotIn("edit_inpaint", report["findings"])
 
     def test_registered_plate_omissions_and_assumed_projection(self):
         blank = np.random.default_rng(482).integers(0, 256, (90, 160, 3), np.uint8)

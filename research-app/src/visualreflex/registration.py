@@ -28,7 +28,7 @@ REASONS = {
 class PlateFit:
     start: int
     radius: int
-    # A reason string means explicit local inpainting for this frame.
+    # A reason disables the plate for removal and for foreground extraction.
     steps: tuple[tuple[int, int] | str, ...]
     # Keep the original fit when a reviewer vetoes a contaminated sample.
     omitted: tuple[int, ...] = ()

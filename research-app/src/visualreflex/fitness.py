@@ -71,7 +71,12 @@ def _motion(view, parents, index, inputs, checks, progress):
     reports.sort(key=lambda x: x["asset"])
     for report in reports:
         for flag in report["quality"]["warnings"]:
-            checks.note("edit_" + flag, "편집 경로·표본 검사 결과입니다. 원본과 해당 출력 장을 비교하세요.", report["asset"])
+            message = "편집 경로·표본 검사 결과입니다. 원본과 해당 출력 장을 비교하세요."
+            if flag == "object_alignment_fallback":
+                message = "물체 원본 장의 정렬 보류로 빈 배경 없이 분리했습니다. 물체 경계를 확인하세요."
+            elif flag == "removal_alignment_fallback":
+                message = "복원할 장의 정렬 보류로 주변 보간을 선택했습니다. 제거 잔상을 확인하세요."
+            checks.note("edit_" + flag, message, report["asset"])
     return reports
 
 

@@ -12,11 +12,49 @@ from visualreflex.media import Cancelled, Index
 from visualreflex.motion import Box
 from visualreflex.project import Project
 from visualreflex.projection import SphereProjection
+from visualreflex.registration import PlateFit
 from visualreflex.series import APPROACH, PRESETS, combinations, motion_quality, prepare_series, preset_path
 from visualreflex.timing import Stamp, Timeline
 
 
 class PresetTest(unittest.TestCase):
+    def test_plate_rejections_follow_both_sample_clocks_once_per_output(self):
+        index = Index({"width": 100, "height": 50}, Timeline(
+            (Stamp(i, 1) for i in range(32)), Fraction(1, 30)), [], {})
+        boxes = {i: Box(20, 10, 10, 10) for i in (0, 31)}
+        fit = PlateFit(0, 8, ((0, 0),) * 32, (5,))
+        m = Motion("move", boxes, boxes, ("plate", 0), tempo="1/2", alignment=fit)
+
+        def quality(motion=m, **options):
+            return motion_quality(index, Recipe(0, 32, motion=motion, **options))
+
+        slow = quality(stride=2)
+        self.assertEqual((slow["inpaint_frames"], slow["alignment_fallbacks"]), (0, {}))
+        self.assertEqual(slow["object_alignment_fallbacks"], {"manual": 1})
+        self.assertEqual(slow["alignment_fallback_frames"], 1)
+        self.assertIn("object_alignment_fallback", slow["warnings"])
+        self.assertNotIn("inpaint", slow["warnings"])
+        self.assertTrue({4, 5, 6} <= set(slow["review_ordinals"]))
+        # At 60 fps source 5 is displayed twice, donor 5 four times (10,11).
+        held = quality(fps="60")
+        self.assertEqual((held["alignment_fallbacks"], held["object_alignment_fallbacks"],
+                          held["alignment_fallback_frames"]), ({"manual": 2}, {"manual": 4}, 6))
+        restored = quality(replace(m, mode="restore", target={}))
+        self.assertEqual((restored["alignment_fallbacks"], restored["object_alignment_fallbacks"],
+                          restored["alignment_fallback_frames"]), ({"manual": 1}, {"manual": 1}, 1))
+        # Native off-screen targets skip extraction. A later crop does not.
+        for skip in (replace(m, mode="remove", target={}), replace(m, tempo="2"),
+                     replace(m, target={i: Box(100, 10, 10, 10) for i in boxes})):
+            q = quality(skip)
+            self.assertEqual(q["object_alignment_fallbacks"], {})
+            self.assertEqual(q["alignment_fallback_frames"], 1)
+            self.assertIn("removal_alignment_fallback", q["warnings"])
+        cropped = quality(stride=2, look=Look(crop=(0, 0, 20, 40)))
+        self.assertEqual((cropped["outside_frames"], cropped["object_alignment_fallbacks"]),
+                         (16, {"manual": 1}))
+        plain = quality(replace(m, plate=None, alignment=None))
+        self.assertEqual((plain["inpaint_frames"], plain["alignment_fallback_frames"]), (32, 0))
+
     def test_donor_cutoff_and_fixed_fps_on_26_frame_interval(self):
         index = Index({"width": 420, "height": 340}, Timeline(
             (Stamp(i, 1) for i in range(302)), Fraction(1, 30)), [], {})
