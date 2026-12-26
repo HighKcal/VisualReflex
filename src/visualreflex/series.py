@@ -1,0 +1,178 @@
+"""Screen-space path presets and preflight for the existing render queue."""
+from __future__ import annotations
+
+from bisect import bisect_left
+from dataclasses import replace
+
+from .edit import MotionRenderer, Recipe, rate
+from .effects import Geometry
+from .media import Cancelled, Progress, quiet
+from .motion import Box, interpolate
+from .project import Project, title
+from .render import _schedule
+from .timing import Timeline
+
+PRESETS = (("관측 경로 복사", "copy"), ("정면 접근", "front"),
+           ("왼쪽에서 접근", "left"), ("오른쪽에서 접근", "right"),
+           ("왼쪽으로 빗나감", "miss_left"), ("오른쪽으로 빗나감", "miss_right"),
+           ("왼쪽으로 이동", "shift_left"), ("오른쪽으로 이동", "shift_right"))
+CONTROLS = (("원위치 재합성", "restore"), ("제거만", "remove"))
+APPROACH = frozenset(("front", "left", "right", "miss_left", "miss_right"))
+NAMES = {key: text for text, key in (*PRESETS, *CONTROLS, ("현재 2D 경로", "current"))}
+
+
+def preset_path(preset: str, observed: dict[int, Box], timeline: Timeline, start: int,
+                stop: int, width: int, height: int) -> dict[int, Box]:
+    """Use the source display grid and presentation times, before crop and mirror."""
+    if not any(key == preset for _, key in PRESETS):
+        raise ValueError("알 수 없는 목표 경로입니다.")
+    timeline.check(start, stop)
+    if not observed or min(observed) > start or max(observed) < stop - 1:
+        raise ValueError("원본 관측에서 첫 장과 끝 장을 먼저 지정하세요.")
+    times = timeline.times
+    first, last = start, stop - 1
+    a, b = interpolate(observed, first, times), interpolate(observed, last, times)
+    if preset in ("copy", "shift_left", "shift_right"):
+        offset = {"copy": 0, "shift_left": -.15, "shift_right": .15}[preset] * width
+        return {i: Box(box.x + offset, box.y, box.w, box.h) for i, box in observed.items()}
+
+    # The midpoint controls apparent growth. No depth or contact is inferred.
+    middle = bisect_left(times, (times[first] + times[last]) / 2, first, last)
+    scale = max(1.75, b.w / a.w)
+    generated = {}
+    for i in sorted({first, middle, last}):
+        u = float((times[i] - times[first]) / (times[last] - times[first])) if last > first else 0
+        factor = 1 + (scale - 1) * u * (.4 + .6 * u)
+        bw, bh = a.w * factor, a.h * factor
+        cx = (.5 + {"left": -.31, "right": .31}.get(preset, 0) * (1 - u)) * width
+        if preset in ("miss_left", "miss_right"):
+            sign = -1 if preset == "miss_left" else 1
+            cx = .5 * width + sign * u * (.5 * width + bw / 2)
+        generated[i] = Box(cx - bw / 2, (height - bh) / 2, bw, bh)
+    return generated
+
+
+def combinations(paths, tempos: str) -> list[tuple[str, str]]:
+    """Parse exact rates once. Controls do not depend on foreground time."""
+    if not paths:
+        raise ValueError("경로나 대조 조건을 하나 이상 선택하세요.")
+    if len(set(paths)) != len(paths) or any(key not in NAMES for key in paths):
+        raise ValueError("알 수 없거나 중복된 경로가 있습니다.")
+    controls = {"restore", "remove"}
+    speeds = []
+    if any(key not in controls for key in paths):
+        values = tempos.split(",")
+        if not 1 <= len(values) <= 6 or not all(value.strip() for value in values):
+            raise ValueError("물체 배속 1~6개를 쉼표로 구분하세요.")
+        speeds = [str(rate(value.strip(), "물체 배속")) for value in values]
+        if len(set(speeds)) != len(speeds):
+            raise ValueError("같은 물체 배속을 두 번 입력했습니다.")
+    return [(key, speed) for key in paths for speed in (["1"] if key in controls else speeds)]
+
+
+def _unique(prefix, name, used):
+    text = f"{prefix} · {name}"
+    result, number = text[:300].rstrip(), 1
+    while result in used:
+        number += 1
+        suffix = f" ({number})"
+        result = text[:300 - len(suffix)].rstrip() + suffix
+    used.add(result)
+    return result
+
+
+def target_in_view(renderer: MotionRenderer, frame: int, geometry: Geometry, cover=None) -> bool:
+    """Can any of the target box remain after cropping and rectangular masks?"""
+    motion = renderer.motion
+    _, _, box = renderer.prepared.indices(frame)
+    if box is None:
+        return False
+    dest = geometry.bounds(box.x, box.y, box.w, box.h)
+    if dest is None:
+        return False
+    guard = geometry.bounds(*motion.occluder) if motion.occluder else None
+    masks = [guard] if guard else []
+    if cover:
+        x, y, w, h = cover
+        masks.append((x, y, x + w, y + h))
+    # For half-open boxes an uncovered cell starts at a target edge or the
+    # far edge of a mask. Check their union, including when the masks touch.
+    left, top, right, bottom = dest
+    xs = {left} | {c for _, _, c, _ in masks if left < c < right}
+    ys = {top} | {d for _, _, _, d in masks if top < d < bottom}
+    return any(not any(a <= u < c and b <= v < d for a, b, c, d in masks)
+               for u in xs for v in ys)
+
+
+def prepare_series(project: Project, asset: str, name: str, recipe: Recipe, paths, tempos: str,
+                   *, centre_y=50, reserved=(), progress: Progress = quiet) -> list[tuple[str, Recipe]]:
+    """Prepare every item and test every used source frame before returning any."""
+    name = title(name)
+    options = combinations(paths, tempos)
+    if type(centre_y) not in (int, float) or not 0 <= centre_y <= 100:
+        raise ValueError("접근·빗나감의 중심 Y는 화면 높이의 0~100%로 지정하세요.")
+    motion = recipe.motion
+    if motion is None:
+        raise ValueError("물체 분리와 경로 편집에서 원본 관측 키를 먼저 적용하세요.")
+    if "current" in paths and (motion.mode != "move" or motion.projection is not None):
+        raise ValueError("현재 2D 경로는 직접 만든 2D 목표 키가 있을 때만 선택할 수 있습니다.")
+    index = project.index(asset)
+    w, h = index.meta["width"], index.meta["height"]
+    geometry = recipe.look.resolve(w, h)
+    # All variants retain the same output times, look and source interval.
+    schedule = recipe.plan(index.timeline)
+    _schedule(schedule, progress)
+    project.verify_file(asset, progress)
+    if motion.plate and motion.plate[0] != asset:
+        project.verify_file(motion.plate[0], progress)
+    used = set(reserved)
+    used.update(row["name"] for row in project.rows("SELECT name FROM assets"))
+    targets = {"current": motion.target, "restore": {}, "remove": {}}
+    entries = []
+    for key, speed in options:
+        if key not in targets:
+            targets[key] = preset_path(key, motion.observed, index.timeline, recipe.start, recipe.stop, w, h)
+            if key in APPROACH and centre_y != 50:
+                offset = (centre_y - 50) * h / 100
+                targets[key] = {n: replace(box, y=box.y + offset) for n, box in targets[key].items()}
+        mode = key if key in ("restore", "remove") else "move"
+        variant = replace(motion, mode=mode, target=dict(targets[key]), projection=None, tempo=speed,
+                          observed=dict(motion.observed), methods=dict(motion.methods))
+        prefix = NAMES[key] + (f" · 물체 {speed}×" if mode == "move" else "")
+        if key in APPROACH and centre_y != 50:
+            prefix += f" · Y {centre_y:g}%"
+        item = replace(recipe, motion=variant)
+        item.plan(index.timeline)
+        entries.append((_unique(prefix, name, used), item))
+
+    # Use the same renderer as the queue. A retimed foreground can hit an
+    # occlusion or a bad mask even if the frame visible in the editor is valid.
+    for i, (output, item) in enumerate(entries, 1):
+        phase = f"{i}/{len(entries)}  ·  {output[:40]}  ·  합성 확인"
+        check_motion_output(project, asset, output, item, schedule, geometry, progress, phase)
+    return entries
+
+
+def check_motion_output(project, asset, output, item, schedule, geometry, progress, phase):
+    """Validate distinct source samples and visibility in the final output crop."""
+    progress(phase, 0, len(schedule))
+    frame = item.start
+    in_view = item.motion.mode == "remove"
+    try:
+        with MotionRenderer(project, asset, item.motion, item.start, item.stop) as renderer:
+            previous = None
+            for j, sample in enumerate(schedule, 1):
+                frame = sample.source
+                if frame != previous:
+                    renderer.frame(frame)
+                    if not in_view:
+                        in_view = target_in_view(renderer, frame, geometry, item.look.cover)
+                    previous = frame
+                progress(phase, j, len(schedule))
+    except Cancelled:
+        raise
+    except Exception as exc:
+        raise ValueError(f"{output} · 원본 {frame+1}번째 장에서 확인을 중단했습니다. {exc}") from exc
+    if not in_view:
+        raise ValueError(f"{output} · 모든 출력 장에서 목표 박스가 화면 밖이거나 보호 영역 또는 검은 가림에 가려집니다. "
+                         "중심 Y, 목표 경로 또는 자르기 범위를 조정하세요.")

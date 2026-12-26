@@ -1,0 +1,4 @@
+interface:
+  display_name: "VisualReflex · 영상 관측"
+  short_description: "영상을 조사하고 프레임 시각·공의 경로·근거 이미지를 대조합니다"
+  default_prompt: "$visualreflex-analyze-video 스킬로 이 프로젝트의 영상과 검수 현황을 변경 없이 조사하고 근거 프레임을 정리해 줘."

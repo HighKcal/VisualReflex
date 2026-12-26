@@ -1,0 +1,4 @@
+interface:
+  display_name: "VisualReflex · 조건별 편집"
+  short_description: "밝기·잡음·시간·물체 경로별 영상을 생성하고 원본과 비교합니다"
+  default_prompt: "$visualreflex-edit-video 스킬로 선택한 촬영 구간에서 밝기와 잡음을 따로 바꿀 조건을 계획하고 생성 전 미리보기를 보여 줘."

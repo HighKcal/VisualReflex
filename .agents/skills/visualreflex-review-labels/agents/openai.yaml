@@ -1,0 +1,4 @@
+interface:
+  display_name: "VisualReflex · 사건과 검수"
+  short_description: "사건별 관측과 충돌 라벨을 대조하고 초안과 검토 자료를 만듭니다"
+  default_prompt: "$visualreflex-review-labels 스킬로 미검수 사건을 찾아 접촉 여부가 불확실한 이유와 검토할 프레임을 정리해 줘."
