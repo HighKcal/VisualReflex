@@ -1,6 +1,6 @@
 ---
 name: visualreflex-review-labels
-description: VisualReflex의 사건·충돌 위험 라벨을 검색하고 초안, 미검수 자료, 미탐 사건별 시각 근거와 수정 이력을 검토할 때 사용한다. 자동 승인이나 새로운 위험 탐지 모델의 추론을 수행하지 않는다.
+description: VisualReflex의 사건·충돌 위험 라벨을 검색하고 초안, 미검수·독립 판독 의뢰와 불일치, 근접 통과 근거, 미탐 사건별 시각 근거와 수정 이력을 검토할 때 사용한다. 자동 승인이나 새로운 위험 탐지 모델의 추론을 수행하지 않는다.
 ---
 
 # 사건 근거와 라벨 검수
@@ -21,8 +21,14 @@ description: VisualReflex의 사건·충돌 위험 라벨을 검색하고 초안
 
 `review verify DIR --sha256 HASH`로 응답의 `manifest_sha256`과 다시 그린 시트를 대조한다. 목록의 `videos`는 영상 ID를 키로 쓴다. 많은 PNG를 한 번에 열면 출력이 잘릴 수 있다. 한두 장씩 나눠 확인한다. 전체 궤적은 `label trace LABEL --out NEW.csv`로 보관하거나 반환 개수와 `next_offset`을 확인한다.
 
+## 독립 판독과 근거
+
+- `study cases`로 사건·일반 구간의 미판독, 1인, 불일치, 근거 변경, 기존 승인과의 충돌을 나눈다. `study history --case ID`는 비공개다. 기존 승인·다른 답·제안을 독립 판독자에게 미리 보여 주지 않는다.
+- 촬영과 판단 규칙이 합의된 경우만 [의뢰 양식](../../../research-app/docs/STUDY.md)을 채운다. 같은 촬영의 발췌·시점은 같은 촬영 묶음에 둔다. 실제 개입·비접촉 위험과 기준 시각, 측정 불확실성을 확인하고 `study evidence CASE FILE`로 외부 근거를 대조한다. 없는 수치나 규칙을 임의로 정하지 않는다.
+- 요청받은 제안은 `study suggest CASE --data FILE --actor Codex --apply`로 남긴다. 사람의 독립 판독과 조정을 대행하지 않는다. 철회가 요청되면 사유와 기존 이력을 보존한다.
+
 ## 초안과 이력
 
 `./scripts/vr label options`의 JSON 필드를 참고한다. `label draft VIDEO --data FILE --actor Codex --apply`에서 실제 에이전트 이름과 근거를 기록한다. `frame track`의 출처가 일치하는 제안은 동일 구간에서 `--track FILE`로 연결한다. 실사에서 판정 근거가 없거나 물체를 합성했다면 접촉·위험을 판단 불가로 유지한다. 추적 유사도는 정답 신뢰도가 아니다.
 
-수정 전 현재 판본을 확인한다. `label revise LABEL --rev N --reason "근거" --data PATCH --actor Codex --apply`에서 track은 전체를 교체한다. 충돌하면 최신 이력을 다시 읽고 근거를 대조한다. 제출은 별도 검수 대기 전환이다. 최종 승인과 승인본 변경은 Studio 검수자에게 남긴다. CSV·JSONL·COCO 반입은 [CLI 안내](../../../research-app/docs/CLI.md)에 따라 출처 연결과 분할 영향까지 검사한다.
+수정 전 현재 판본을 확인한다. `label revise LABEL --rev N --reason "근거" --data PATCH --actor Codex --apply`에서 track은 전체를 교체한다. 충돌하면 최신 이력을 다시 읽고 근거를 대조한다. 제출은 별도 검수 대기 전환이다. 최종 승인과 승인본 변경은 Studio 검수자에게 남긴다. Studio가 쓰기 중이면 잠금을 풀지 말고 [공동 사용과 복구](../../../research-app/docs/RECOVERY.md)를 확인한다. CSV·JSONL·COCO 반입은 [CLI 안내](../../../research-app/docs/CLI.md)에 따라 출처 연결과 분할 영향까지 검사한다.
