@@ -10,7 +10,7 @@ from .labels import identity
 from .media import quiet
 from .project import dumps, new_output
 from .releases import parse_json
-from .split import SPLITS
+from .split import SPLITS, group_id
 from .study_log import Ledger
 
 FORMAT = "visualreflex.footprint/1"
@@ -44,8 +44,14 @@ def _groups(value):
 
     # An assignment alone is only a preview. Do not publish unrelated unused groups.
     groups = {}
-    for asset, split in value["exposure"].items():
-        key = membership[asset]
+    anchored = {membership[a]: split for a, split in value["exposure"].items()}
+    # Members introduced after the last use of a group inherit its exposure,
+    # even when that group has no active input in the selected release.
+    for asset, key in membership.items():
+        if key not in anchored:
+            continue
+        split = anchored[key]
+        require(value["assignment"][asset] == split, "고정된 묶음과 연결된 영상의 분할이 다릅니다.")
         if key not in groups:
             groups[key] = dict(split=split, source_groups=sorted(aliases[key] - {key}), assets={})
         groups[key]["assets"][asset] = dict(sha256=files[asset], event_sha256=sorted(events[asset]),
@@ -77,6 +83,9 @@ def _validate(body):
                     and fingerprints(row["event_sha256"]) and fingerprints(row["recording_sha256"]),
                     "대조표의 영상 식별자·지문 또는 중복 연결을 확인하세요.")
             seen.add(asset)
+    for key, group in body["groups"].items():
+        require(group_id(row["sha256"] for row in group["assets"].values()) == key,
+                "출처 묶음에 빠진 영상이 있거나 지문이 다릅니다. 원래 판본에서 대조표를 다시 만드세요.")
 
 
 def _encode(body):
@@ -99,7 +108,7 @@ def save(project, release, path, progress=quiet):
         output.write(content)
         progress("분할 대조표 저장", 1, 1)
     return dict(id=release, out=path, snapshot_sha256=row["sha256"], sha256=sha256(content).hexdigest(),
-                exposed_assets=len(value["exposure"]), groups=len(groups), private=True)
+                exposed_assets=sum(len(g["assets"]) for g in groups.values()), groups=len(groups), private=True)
 
 
 def read(path):

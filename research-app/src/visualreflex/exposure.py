@@ -213,13 +213,20 @@ def _linked_claims(db, preview, tables, history):
         citations.extend((files, aliases[key]) for key, files in by_group.items() if table.release or len(files) > 1)
     wanted = {key for kind, key in edges if kind == "묶음"}
     local_files = defaultdict(set)
+    local_aliases = defaultdict(set)
     for a, key in _local_keys(db, preview, wanted, history, hashed=hashed):
         require(a in preview.assets, "자료가 변경됐습니다. 분할을 다시 계산하세요.")
         group = preview.graph.groups[a]
         if key[0] == "파일":
             local_files[group].add(key[1])
+        elif key[0] == "묶음":
+            local_aliases[a].add(key[1])
         if key in edges or key[0] == "묶음":
             join(("현재", group), key)
+
+    # A previously imported row can be the only witness to a partial
+    # group. Include its citations, never its old split as a new claim.
+    citations.extend(({preview.assets[a]["sha256"]}, keys) for a, keys in local_aliases.items())
 
     # Match row- and table-level identities before a branch through another
     # table can obscure a cited group. Evidence is local to this comparison.

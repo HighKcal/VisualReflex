@@ -94,6 +94,33 @@ class ExposureTests(Workspace):
         release = freeze(self.p, "일치", view, references=refs)
         self.assertNotIn(str(folder), json.dumps(snapshot(self.p, release), ensure_ascii=False))
 
+    def test_imported_rows_bridge_a_partial_group_before_an_external_branch(self):
+        b, c = self.original(1), self.original(2)
+        self.approved(b, "B")
+        self.approved(c, "C")
+        rows = self.rows(plan(self.p))
+        a, d = "a"*64, "d"*64
+        with self.p.db(True) as db:
+            db.executemany("INSERT INTO import_groups VALUES(?,?)",
+                           [(b, group_id([a])), (c, group_id([a, rows[b]["sha256"]]))])
+        preview = plan(self.p, assignment={b: "test", c: "train"})
+        self.assertNotEqual(preview.graph.groups[b], preview.graph.groups[c])
+        # The only outside assertion is that A and D were used in test.
+        items = []
+        for sha in (a, d):
+            row = dict(rows[b], id=sha[:32], asset=sha[-32:], sha256=sha, group=group_id([a, d]), split="test")
+            row["data"] = dict(row["data"], event=sha[0])
+            items.append(row)
+        path = self.root / "external.csv"
+        write_events(path, items)
+        reference = read_reference(path)
+        report = inspect_references(self.p, preview, [reference])
+        self.assertEqual((report.matched, report.blocked), (2, True))
+        self.assertEqual(report.align(preview), {b: "test", c: "test"})
+        with self.assertRaisesRegex(ValueError, "배정 차이"):
+            freeze(self.p, "누수", preview, references=[reference])
+        self.assertFalse(versions(self.p))
+
     def test_event_history_distinct_ids_and_whole_group_alignment(self):
         a, b, c = (self.original(i) for i in range(3))
         initial = self.approved(a, "사건Aa")

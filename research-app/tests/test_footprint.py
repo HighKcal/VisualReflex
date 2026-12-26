@@ -83,6 +83,35 @@ class FootprintTests(Workspace):
         footprint.save(restored, current, duplicate)
         self.assertEqual(latest.read_bytes(), duplicate.read_bytes())
 
+    def test_previously_exposed_group_adds_a_new_camera_even_without_a_current_input(self):
+        a = self.original(0)
+        freeze(self.p, "첫", plan(self.p, STREAM, assignment={a: "test"}))
+        self.p.update(a, archived=True)
+        b, c, unused = (self.original(i) for i in (1, 2, 3))
+        self.p.update(b, role="reference")
+        self.p.update(unused, rights="pending")
+        take(self.p, a, "이전")
+        take(self.p, b, "이전")
+        self.book.save(b, Label("같은 사건", "공", "대상", 0, 10), "작성")
+        key = freeze(self.p, "추가", plan(self.p, STREAM))
+        self.assertNotIn(b, snapshot(self.p, key)["exposure"])
+        path = self.root / "complete.vrref"
+        self.assertEqual(footprint.save(self.p, key, path)["exposed_assets"], 3)
+        table = read_reference(path, keep_records=True)
+        self.assertEqual({r["asset"] for r in table.records}, {a, b, c})
+        local = Project.create(self.root / "other")
+        imported = local.import_video(self.root / "1.mov")
+        local.update(imported, rights="allowed", origin="simulation")
+        preview = plan(local, STREAM)
+        self.assertTrue(inspect_references(local, preview, [table]).blocked)
+        with self.assertRaises(ValueError):
+            freeze(local, "미허용", preview, references=[table])
+        body, _ = footprint.read(path)
+        del body["groups"][snapshot(self.p, key)["groups"][a]]["assets"][b]
+        path.write_text(dumps(dict(body, sha256=digest(body))) + "\n")
+        with self.assertRaisesRegex(ValueError, "빠진 영상"):
+            read_reference(path)
+
     def test_corrected_event_and_recording_ids_match_separately_across_projects(self):
         a, b = self.original(1), self.original(2)
         old = self.approved(a, "원정 A")
