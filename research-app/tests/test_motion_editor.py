@@ -220,6 +220,40 @@ class EditorTests(unittest.TestCase):
         QTest.mouseRelease(d.view, Qt.LeftButton, Qt.NoModifier, stop)
         self.app.processEvents()
 
+    def test_changing_frame_or_tab_cancels_an_unfinished_box_drag(self):
+        for tab, action in ((0, "key"), (1, "playback"), (0, "tab")):
+            with self.subTest(action=action):
+                d = self.open(self.motion)
+                d.tabs.setCurrentIndex(tab)
+                if action == "playback":
+                    d.play_button.click()
+                elif action == "tab":
+                    d.tabs.setFocus()
+                transform = d.view._transform()
+                start = transform.map(QPointF(72, 20)).toPoint()
+                stop = transform.map(QPointF(88, 35)).toPoint()
+                QTest.mousePress(d.view, Qt.LeftButton, pos=start)
+                frame = d.i
+                if action == "playback":
+                    self.finish(d._play)
+                    self.assertGreater(d.i, frame)
+                elif action == "tab":
+                    QTest.keyClick(d.tabs, Qt.Key_Right)
+                    self.assertEqual((d.tabs.currentIndex(), d.i), (1, frame))
+                else:
+                    QTest.keyClick(d, Qt.Key_Right)
+                    self.assertEqual(d.i, frame + 1)
+                QTest.mouseMove(d.view, stop)
+                QTest.mouseRelease(d.view, Qt.LeftButton, pos=stop)
+                self.assertEqual(d.observed, self.obs)
+                self.assertEqual(d.target, self.dest)
+                self.assertEqual(d.methods, self.motion.methods)
+                self.assertFalse(d.undo_button.isEnabled())
+                self.drag(d, (72, 20), (88, 35))
+                keys = d.observed if d.tabs.currentIndex() == 0 else d.target
+                self.assertAlmostEqual(keys[d.i].x, 72, delta=.3)
+                self.assertTrue(d.undo_button.isEnabled())
+
     def test_manual_number_drag_jump_delete_undo_and_cancel(self):
         d = self.open()
         self.assertEqual((d.i, d.frame_no.value(), d.rail.minimum(), d.rail.maximum()), (2, 3, 2, 9))

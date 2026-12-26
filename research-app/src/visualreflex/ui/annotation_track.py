@@ -31,6 +31,15 @@ def describe(obs):
     return "  ·  ".join(fields)
 
 
+def _coordinate_method(old, point, box):
+    # An observation stores one source for both geometries.
+    if ((point, box) == (old.point, old.box)
+            or (old.point is not None and point == old.point)
+            or (old.box is not None and box == old.box)):
+        return old.method
+    return "manual"
+
+
 def between(track, i, times):
     """Use adjacent recorded observations only. Never bridge a marked gap."""
     keys = sorted(track)
@@ -62,6 +71,8 @@ class CoordinateDialog(QDialog):
         self.resize(452, 0)
         self.result_obs = None
         self.size_px = width, height
+        self.original = obs
+        self.source_selected = False
         self.visibility = QComboBox()
         self.method = QComboBox()
         for combo, items, value in ((self.visibility, VISIBILITY, obs.visibility),
@@ -90,29 +101,44 @@ class CoordinateDialog(QDialog):
             self.inputs.append((check, fields))
         layout.addLayout(form)
         layout.addWidget(label(f"{width} × {height} px   ·   점은 0부터 픽셀 중심, 박스는 왼쪽 위 경계와 크기", "muted"))
-        layout.addWidget(label("가려져 위치를 모르면 좌표 선택을 해제하세요. 직접 수정한 좌표는 수동 출처입니다.", "muted"))
+        hint = label("위치를 모르면 좌표 선택을 해제하세요. 출처는 한 장에 하나입니다. "
+                     "기존 점이나 박스가 그대로 남으면 출처를 유지합니다.", "muted")
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
         self.message = label("", "warning")
         self.message.setWordWrap(True)
         layout.addWidget(self.message)
         self.commit = button("관측 반영", self.accept, primary=True)
         layout.addWidget(row(None, button("취소", self.reject), self.commit))
+        self.method.activated.connect(self._choose_source)
         for check, fields in self.inputs:
-            check.toggled.connect(self._manual)
+            check.toggled.connect(self._sync_source)
             for edit in fields:
-                edit.textEdited.connect(self._manual)
+                edit.textChanged.connect(self._sync_source)
 
-    def _manual(self):
-        self.method.setCurrentIndex(self.method.findData("manual"))
+    def _choose_source(self):
+        self.source_selected = True
+
+    def _read_coordinates(self):
+        return [tuple(float(e.text()) for e in fields) if check.isChecked() else None
+                for check, fields in self.inputs]
+
+    def _sync_source(self):
+        if self.source_selected:
+            return
+        try:
+            point, box = self._read_coordinates()
+        except ValueError:
+            return
+        method = _coordinate_method(self.original, point, box)
+        self.method.setCurrentIndex(self.method.findData(method))
 
     def accept(self):
-        values = []
         try:
-            for check, fields in self.inputs:
-                values.append(tuple(float(e.text()) for e in fields) if check.isChecked() else None)
+            point, box = self._read_coordinates()
         except ValueError:
             self.message.setText("선택한 좌표를 숫자로 모두 입력하세요.")
             return
-        point, box = values
         vis = self.visibility.currentData()
         w, h = self.size_px
         if vis in ("visible", "partial") and not (point or box):
@@ -298,14 +324,22 @@ class TrackEditor(QScrollArea):
         obs = self.track.get(self.i, Observation())
         d = CoordinateDialog(self.i + 1, obs, self.index.meta["width"], self.index.meta["height"], self)
         if d.exec():
-            self.record(d.result_obs)
+            self._record_edit(obs, d.result_obs)
         d.deleteLater()
 
     def draw(self, *, point=None, box=None):
         if self.can_edit():
             old = self.track.get(self.i, Observation())
             vis = "partial" if old.visibility == "partial" else "visible"
-            self.record(Observation(vis, point or old.point, box or old.box))
+            point, box = point or old.point, box or old.box
+            self._record_edit(old, Observation(vis, point, box, _coordinate_method(old, point, box)))
+
+    def _record_edit(self, old, obs):
+        self.record(obs)
+        if (obs.method == old.method != "manual" and (obs.point, obs.box) != (old.point, old.box)
+                and _coordinate_method(old, obs.point, obs.box) == old.method):
+            self.note.setText(f"기존 좌표가 남아 이 장의 {METHODS[obs.method]} 출처를 유지했습니다. "
+                              "출처를 정정하려면 가시성·좌표를 여세요.")
 
     def record(self, obs):
         if not self.can_edit() or obs == self.track.get(self.i):

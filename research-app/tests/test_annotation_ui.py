@@ -20,6 +20,7 @@ from visualreflex.labels import Label, LabelBook, Observation
 from visualreflex.motion import Box
 from visualreflex.project import Project
 from visualreflex.render import render
+from visualreflex.trace import Trace
 from visualreflex.ui import annotation, library, window
 from visualreflex.ui.annotation_track import CoordinateDialog, between
 from visualreflex.ui.theme import apply_theme
@@ -427,6 +428,76 @@ class AnnotationTests(unittest.TestCase):
             anchors = {0: d.track.track[0], 1: Observation(visibility), 4: d.track.track[2]}
             with self.assertRaisesRegex(ValueError, "가림"):
                 between(anchors, 2, d.timeline.times)
+
+    def test_drawing_a_point_keeps_the_existing_interpolated_box_source(self):
+        d = self.dialog()
+        self.fill(d)
+        d.tabs.setCurrentWidget(d.track)
+        d.track.draw(box=(12, 35, 17, 17))
+        d.seek(2)
+        self.until(lambda: d.rgb is not None)
+        d.track.draw(box=(14, 35, 17, 17))
+        d.seek(1)
+        self.until(lambda: d.rgb is not None)
+        d.track.linear.click()
+        d.track.adopt.click()
+        original = d.track.track[1]
+
+        d.mode_buttons["point"].click()
+        point = d.view._transform().map(QPointF(21.5, 43.5)).toPoint()
+        QTest.mouseClick(d.view, Qt.LeftButton, pos=point)
+        self.assertEqual(d.track.track[1], replace(original, point=(21, 43)))
+        self.assertIn("출처를 유지", d.track.note.text())
+        d.save.click()
+        saved = self.book.get(d.revision.id).label.track
+        self.assertEqual(saved[1], replace(original, point=(21, 43)))
+        trace = Trace(d.index, d.info, saved, 0, 3)
+        self.assertEqual(trace.record(1, "box")["method"], "linear")
+
+    def test_numeric_coordinates_keep_source_until_replaced_or_explicitly_corrected(self):
+        d = self.dialog()
+        self.fill(d)
+        d.tabs.setCurrentWidget(d.track)
+        original = Observation(point=(21, 43), box=(12.125, 35, 17, 17), method="template")
+        d.track.record(original)
+
+        def edit_x(w, kind, value):
+            field = w.inputs[kind][1][0]
+            field.selectAll()
+            QTest.keyClicks(field, value)
+
+        def partial(w):
+            edit_x(w, 0, "24")
+            self.assertEqual(w.method.currentData(), "template")
+            w.commit.click()
+
+        self.modal(d.track.numeric.click, partial)
+        self.assertEqual(d.track.track[0], replace(original, point=(24, 43)))
+        self.assertIn("출처를 유지", d.track.note.text())
+        d.track.undo.click()
+        self.until(lambda: d.rgb is not None)
+        self.assertEqual(d.track.track[0], original)
+
+        def full(w):
+            edit_x(w, 0, "24")
+            edit_x(w, 1, "13.125")
+            self.assertEqual(w.method.currentData(), "manual")
+            w.commit.click()
+
+        self.modal(d.track.numeric.click, full)
+        self.assertEqual(d.track.track[0], Observation(point=(24, 43), box=(13.125, 35, 17, 17)))
+        d.track.undo.click()
+        self.until(lambda: d.rgb is not None)
+
+        def explicit(w):
+            QTest.keyClick(w.method, Qt.Key_Home)
+            self.assertEqual(w.method.currentData(), "manual")
+            edit_x(w, 0, "24")
+            self.assertEqual(w.method.currentData(), "manual")
+            w.commit.click()
+
+        self.modal(d.track.numeric.click, explicit)
+        self.assertEqual(d.track.track[0], replace(original, point=(24, 43), method="manual"))
 
     def test_template_color_follow_and_discard(self):
         d = self.dialog()

@@ -628,6 +628,9 @@ class MotionEditor(QDialog):
         super().keyPressEvent(event)
 
     def _set_position(self, i):
+        if i != self.i:
+            # _refresh restores the tool after cancelling a drag on the old image.
+            self.view.set_mode("pan")
         self.i = i
         with QSignalBlocker(self.frame_no), QSignalBlocker(self.rail):
             self.frame_no.setValue(i + 1)
@@ -665,6 +668,7 @@ class MotionEditor(QDialog):
 
     def _tab_changed(self, tab):
         self._stop_tracking()
+        self.view.set_mode("pan")
         self.key_panel.setVisible(tab != 2)
         self.key_list.setVisible(tab != 2)
         self.tracking_tools.setVisible(tab == 0)
