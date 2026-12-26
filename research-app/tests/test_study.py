@@ -43,6 +43,8 @@ class StudyTests(Workspace):
                    "방향 미상", "판단불가(가림)", "모름", "＋Ｘ？", "미확인", "ｎ／ａ", "UNKNOWN (occluded)",
                    "not measured", "unavailable", "왼쪽으로 보이나 불확실", "미작업", "—",
                    "판독 실패", "판정 보류", "N/A (occluded)", "UNSURE", "no direction", "not observed",
+                   "측정 불능", "판정 불능", "판독 불능", "판단 불능", "판정 유보", "NaN", "미응답",
+                   "무응답", "미기재", "미제출", "no response", "N/A_hidden", "NaN(측정)",
                    "미입력", "미기록", "결측", "\u3164", "\u1160\u1160", "\u2800")
         for text in unknown:
             with self.subTest(text=text):

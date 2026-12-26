@@ -87,9 +87,10 @@ def direction_claim(value):
 # Reject obvious missing-data codes even in a user-supplied vocabulary.
 # This is an input safeguard. Recognition always requires positive membership.
 _ABSTENTION = re.compile(
-    r"미(상|정|확|측정|판|관측|작업|지정|입력|기록|수집|결정|분류|결측)|불가|불명|불확|모름|없음|보류|실패|결측|"
+    r"미(상|정|확|측정|판|관측|작업|지정|입력|기록|수집|결정|분류|응답|기재|제출)|"
+    r"불가|불능|불명|불확|모름|없음|보류|유보|실패|결측|무응답|"
     r"unknown|uncertain|undetermined|indeterminate|unmeasured|unavailable|unsure|"
-    r"unobserved|unreadable|inconclusive|ambiguous|missing|abstain|nodirection|nodata|"
+    r"unobserved|unreadable|inconclusive|ambiguous|missing|abstain|nodirection|nodata|noresponse|"
     r"not(measured|known|applicable|available|determined|sure|observed|recorded|assessed|visible)"
 )
 _GLYPHS = str.maketrans("−‐‑‒–—", "------", " \ufe0e\ufe0f")
@@ -99,7 +100,7 @@ def _code_key(code):
     """Comparison only. Never rewrite a protocol's axis, sign or stored answer."""
     key = participant(code).translate(_GLYPHS)
     if (not direction_claim(key) or re.search(r"[?\u115f\u1160\u2800]", key)
-            or re.match(r"(?:n[./-]?a|null|none|unk|tbd)(?:\W|$)", key)):
+            or re.match(r"(?:n[./-]?a|nan|null|none|unk|tbd)(?:[\W_]|$)", key)):
         return None
     compact = re.sub(r"[\W_]", "", key)
     if _ABSTENTION.search(compact):
