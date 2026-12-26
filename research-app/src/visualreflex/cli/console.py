@@ -50,8 +50,23 @@ def _row(command, r):
 
 
 def render(command, data):
-    if command in {"project status", "project demo"}:
+    if command in {"project status", "project demo", "study demo"}:
         lines = _status(data)
+    elif command == "dataset fitness" and "details" not in data:
+        lines = [f'연구 적격성 · {data["task"]} · 원장 {"통과" if data["catalog"]["eligible"] else "보류"}']
+        for s in data["active_splits"]:
+            c = data["counts"][s]
+            lines.append(f'{s:<6} 출처 {c["groups"]}묶음 · {c["assets"]}편 {c["frames"]}장 · '
+                         f'사건 {c["events"]}개 · 승인 주석 {c["labels"]}건')
+        for name, result in data["questions"].items():
+            reason = ", ".join(result["blocked_by"]) or "검사 조건 충족"
+            lines.append(f"{name:<20} {reason}")
+        lines.extend(data["catalog"]["issues"])
+        lines.extend(f'{k} · {v["message"]} ({v["count"]})'
+                     for k, v in data["findings"].items() if isinstance(v, dict))
+        lines.extend(data["limits"])
+        if "out" in data:
+            lines.append(f'비공개 보고서   {data["out"]} · {data["report_sha256"]}')
     elif command == "system commands":
         lines = [f'{data["count"]}개 명령 · 세부 사용법은 각 명령 뒤에 --help']
         lines.extend(f'{r["command"]:<22} {r["mode"]:<10} {r["summary"]}' for r in data["items"])

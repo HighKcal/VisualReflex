@@ -8,6 +8,7 @@ from pathlib import Path
 from ..dataset import Policy, TASKS, digest, plan
 from ..distribution import distribution
 from ..exposure import inspect_references, read_reference
+from ..fitness import QUESTIONS, fitness
 from ..media import check_files, file_hash
 from ..project import dumps, new_output, title
 from ..releases import freeze, snapshot, versions
@@ -281,6 +282,48 @@ def _distribution(ctx, args):
                 totals={k: result.values(k)[-1] for k in result.counts["train"]})
 
 
+def _fitness(ctx, args):
+    out = ctx.output(args.out) if args.out else None
+    tables = []
+    source_hash = None
+    if args.plan is not None:
+        source, tables, document = _load(ctx, args.plan)
+        _compare(ctx, source, tables)
+        source_hash = document["sha256"]
+    elif args.version is not None:
+        source = snapshot(ctx.project, ctx.version(args.version))
+    else:
+        source = plan(ctx.project)
+    limits = dict(min_events=args.min_events, min_groups=args.min_groups,
+                  min_before_ms=args.min_before_ms, min_after_ms=args.min_after_ms)
+    if any(x is not None and x < 0 for x in limits.values()):
+        raise ValueError("분할별 하한과 문맥 시간은 0 이상 정수로 지정하세요.")
+    report = fitness(ctx.project, source, distinct_backgrounds=args.distinct_backgrounds,
+                     progress=ctx.progress, **limits)
+    for table in tables:
+        check_files(table.files)
+    report.update(plan_sha256=source_hash, external_references=len(tables), required=args.require or [])
+    failures = [key for key in dict.fromkeys(report["required"]) if not report["questions"][key]["meets_checks"]]
+    report["unmet"] = failures
+    if out:
+        with new_output(out) as handle:
+            handle.write(dumps(report) + "\n")
+            ctx.checkpoint()
+        report.update(out=out, report_sha256=file_hash(out, ctx.progress))
+    if not args.details:
+        report.pop("details")
+    if args.summary:
+        for key in ("profiles", "rules", "relationships"):
+            report.pop(key)
+        report["findings"] = {k: v["count"] for k, v in report["findings"].items()}
+        report["counts"] = {s: {k: row[k] for k in ("assets", "frames", "groups", "events", "labels")}
+                            for s, row in report["counts"].items()}
+    if failures:
+        raise Problem("fitness_unmet", "연구 조건 미충족 · " + ", ".join(failures), details=report, exit=5,
+                      hint="questions의 blocked_by와 findings를 대조하세요. 원장 보류와 연구 조건을 구분합니다.")
+    return report
+
+
 def _freeze(ctx, args):
     name = title(args.name)
     if any(v["name"] == name for v in versions(ctx.project)):
@@ -342,6 +385,22 @@ def register(add):
     source.add_argument("--plan", help="저장한 계획 JSON")
     source.add_argument("--version", help="고정 판본 ID 또는 이름")
     p.add_argument("--out", help="새 CSV 경로")
+    p = add("dataset fitness", "과제별 적격성·표본 편향·시간·사용 이력 검사", _fitness, mode="file",
+            description="기본은 현재 관측 계획입니다. 전체 재생, 실사 과제별 판독과 시계, 분할을 대조합니다. "
+                        "파일 무결성이나 성능은 판정하지 않습니다. --require가 없으면 보류도 정상 보고합니다.",
+            example="-p DIR dataset fitness --version VERSION --require replay --out report.json")
+    source = p.add_mutually_exclusive_group()
+    source.add_argument("--plan", help="외부 대조까지 다시 확인할 계획 JSON")
+    source.add_argument("--version", help="고정 판본 ID 또는 이름")
+    p.add_argument("--out", help="전체 근거를 담은 새 비공개 JSON 파일")
+    p.add_argument("--require", choices=QUESTIONS, action="append", help="선택한 검사 미충족 시 종료값 5. 반복 가능")
+    p.add_argument("--distinct-backgrounds", action="store_true", help="배경 누락·공유 시 실사 과제 보류")
+    for flag, label in (("groups", "출처 묶음 수"), ("events", "사건 수"), ("before-ms", "기준 전 문맥(ms)"),
+                        ("after-ms", "기준 후 문맥(ms)")):
+        p.add_argument("--min-" + flag, type=int, help=f"분할별 {label} 하한 (기본 미지정)")
+    detail = p.add_mutually_exclusive_group()
+    detail.add_argument("--details", action="store_true", help="영상·사건·일반 구간별 근거도 응답에 포함")
+    detail.add_argument("--summary", action="store_true", help="구성·사유 요약만 응답")
     p = add("dataset freeze", "전체 무결성 재검사 후 판본과 사용한 묶음 배정 고정", _freeze, mode="write",
             example="-p DIR dataset freeze plan.json --name v1 --apply")
     p.add_argument("plan", help="검토한 계획 JSON")

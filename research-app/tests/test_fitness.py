@@ -1,0 +1,234 @@
+"""Research prerequisites on generated fixtures. No real risk or human reading is claimed."""
+import json
+from unittest.mock import Mock, patch
+
+from cli_support import CliCase
+from test_cli_batch import jobs
+from test_releases import Workspace
+from test_study import EVIDENCE, NEAR, PROTOCOL, SAFE, SOURCE, recorded
+from visualreflex import study
+from visualreflex.dataset import Policy, digest, plan
+from visualreflex.edit import Motion, Recipe
+from visualreflex.fitness import fitness
+from visualreflex.labels import Label
+from visualreflex.media import Cancelled, file_hash
+from visualreflex.motion import Box
+from visualreflex.project import Conflict, dumps
+from visualreflex.releases import freeze, snapshot
+from visualreflex.render import render
+
+
+STREAM = Policy(task="stream", ratios=(1, 0, 0))
+EPOCH = 2**60
+MS = 1_000_000
+PROOF = dict(EVIDENCE, kind="measurement", sha256="a"*64)
+
+
+def measured(project, asset, *, gap=None):
+    idx = project.index(asset)
+    rows = []
+    for i, stamp in enumerate(idx.timeline.stamps):
+        t = EPOCH + i * MS
+        status, lo, hi = ("missing", None, None) if i == gap else ("measured", t, t + 10)
+        rows.append([i, stamp.pts, status, lo, hi, "가상 계측표"])
+    clock = dict(version=1, source_sha256=project.asset(asset)["sha256"], stream=0,
+                 time_base=str(idx.timeline.base), clock_id="test", reference="exposure_start", rows=rows)
+    clock["sha256"] = digest(clock)
+    project.save_work(asset, "capture", clock)
+    return clock
+
+
+def read(project, key, answer):
+    for who in ("QA-A", "QA-B"):
+        report = study.record_reading(project, key, who, answer)
+    if report["status"] != "agreed":
+        raise AssertionError(report)
+
+
+class FitnessTests(Workspace):
+    def source(self, index, *, gap=None, **fields):
+        # The simulated bytes exercise the recording branch only inside a disposable DB.
+        key = self.original(index)
+        self.p.update(key, origin="recording")
+        recorded(self.p, key, dict(SOURCE, recording=f"test-{index}") | fields)
+        measured(self.p, key, gap=gap)
+        return key
+
+    def event(self, i, *, safe=False, protocol=PROTOCOL, gap=None, **fields):
+        key = self.source(i, gap=gap, **fields)
+        record = self.approved(key, f"event-{i}", safe=safe, evidence="sensor", criterion=protocol["risk_rule"])
+        case = study.prepare_case(self.p, key, "QA", protocol, PROOF, label=record.id, revision=record.rev)
+        answer = (dict(SAFE, first_seen=0, physical_direction="우") if safe else
+                  dict(NEAR, outcome="hit", passage="unknown", anchor_kind="contact", contact=[7, 9],
+                       anchor_ns=[EPOCH+7*MS+1, EPOCH+7*MS+8]))
+        read(self.p, case["id"], answer)
+        return key
+
+    def general(self, index, **options):
+        key = self.source(index, **options)
+        case = study.prepare_case(self.p, key, "QA", PROTOCOL, PROOF, start=2, stop=10)
+        read(self.p, case["id"], SAFE)
+        return key
+
+    def test_exact_lead_and_ordinary_duration_and_caller_conditions(self):
+        a = self.event(1)
+        self.event(2, safe=True)
+        self.general(3)
+        preview = plan(self.p, STREAM)
+        report = fitness(self.p, preview, min_before_ms=6, min_after_ms=3, min_events=2, min_groups=3)
+        self.assertTrue(all(r["meets_checks"] for r in report["questions"].values()), report["findings"])
+        self.assertEqual(report["profiles"]["train"]["confirmed_events"],
+                         dict(danger=1, safe=1, hit=1, clear=1, physical_direction=2))
+        self.assertEqual((report["counts"]["train"]["frames"], report["counts"]["train"]["events"]), (36, 2))
+        item, = (e for e in report["details"]["events"] if e["asset"] == a)
+        lead = item["lead"]
+        self.assertEqual(lead["capture"]["before_ns"], [7*MS-9, 7*MS+8])
+        self.assertEqual(lead["capture"]["observable_ns"], lead["capture"]["before_ns"])
+        self.assertEqual(lead["capture"]["after_ns"], [4*MS-8, 4*MS+9])
+        self.assertEqual((lead["pre_event_frames"], lead["post_event_frames"]), (0, 2))
+        self.assertEqual(lead["display"]["before_s"], str(self.p.index(a).timeline.times[7]))
+        window, = report["details"]["windows"]
+        self.assertEqual(window["observed_ns"], [7*MS-10, 7*MS+10])
+        key = freeze(self.p, "실험", preview)
+        frozen = fitness(self.p, snapshot(self.p, key))
+        for field in ("counts", "profiles", "details", "relationships", "questions"):
+            self.assertEqual(frozen[field], report[field])
+        harder = fitness(self.p, snapshot(self.p, key), min_before_ms=7, min_after_ms=4, min_events=3, min_groups=4)
+        self.assertTrue({"short_before", "short_after", "few_events", "few_groups"}
+                        <= set(harder["questions"]["early"]["blocked_by"]))
+
+    def test_reference_in_gap_unknown_and_one_frame_ordinary_have_no_denominator(self):
+        self.event(1, gap=4)
+        self.general(2, gap=6)
+        a = self.source(3)
+        short = study.prepare_case(self.p, a, "QA", PROTOCOL, PROOF, start=1, stop=2)
+        read(self.p, short["id"], SAFE)
+        study.prepare_case(self.p, a, "QA", PROTOCOL, PROOF, start=3, stop=10)
+        report = fitness(self.p, plan(self.p, STREAM))
+        self.assertIsNone(report["details"]["events"][0]["lead"]["capture"])
+        self.assertTrue(all(x["observed_ns"] is None for x in report["details"]["windows"]))
+        self.assertIn("incomplete_clock", report["questions"]["early"]["blocked_by"])
+        self.assertIn("no_ordinary_time", report["questions"]["false_alarm"]["blocked_by"])
+        self.assertEqual(report["findings"]["ordinary_time"]["count"], 2)
+        self.assertEqual(report["findings"]["ordinary_pending"]["count"], 1)
+
+    def test_unworked_is_not_safe_and_reading_updates_cannot_rewrite_frozen_profiles(self):
+        a = self.source(1, availability="future")
+        self.book.save(a, Label("X", "공", "대상", 0, 3), "QA")
+        b = self.source(2)
+        case = study.prepare_case(self.p, b, "QA", PROTOCOL, PROOF, start=0, stop=12)
+        held = freeze(self.p, "before", plan(self.p, STREAM))
+        value = snapshot(self.p, held)
+        read(self.p, case["id"], SAFE)
+        report = fitness(self.p, value)
+        self.assertEqual(report["counts"]["train"]["safe"], 0)
+        self.assertEqual(report["profiles"]["train"]["ordinary"], {"pending": 1})
+        self.assertIn("availability_future", report["findings"])
+        self.assertIn("excluded_on_inputs", report["findings"])
+        self.assertFalse(report["catalog"]["eligible"])
+        self.assertIn("catalog", report["questions"]["visual"]["blocked_by"])
+        self.assertTrue(fitness(self.p, plan(self.p, STREAM))["catalog"]["eligible"])
+
+    def test_overlap_adjacency_gaps_and_use_after_source_was_frozen(self):
+        keys = [self.source(i, recording="same", first_ordinal=start) for i, start in enumerate((20, 32, 33, 46))]
+        preview = plan(self.p, Policy(task="stream", ratios=(0, 0, 1)))
+        self.assertEqual(len({preview.graph.groups[k] for k in keys}), 1)
+        key = freeze(self.p, "test", preview)
+        value = snapshot(self.p, key)
+        old = fitness(self.p, value)
+        self.assertEqual(old["relationships"]["segments"], dict(first=1, adjacent=1, overlap=1, gap=1))
+        self.assertIn("overlap", old["questions"]["early"]["blocked_by"])
+        self.assertFalse(old["uses"])
+        for purpose in ("training", "tuning", "evaluation"):
+            study.register_use(self.p, key, "QA", "test", purpose, "report-use")
+        updated = fitness(self.p, value)
+        self.assertEqual(updated["findings"]["prior_use"]["count"], 2)
+        self.assertEqual(updated["findings"]["test_seen"]["count"], 1)
+        self.assertTrue(updated["catalog"]["eligible"])
+        self.assertEqual([v["affected_groups"] for v in updated["details"]["use"]], [1]*3)
+        self.assertEqual(updated["stamp"], old["stamp"])
+        self.assertNotEqual(updated["live_study_head"], old["live_study_head"])
+
+    def test_ambiguity_coverage_diversity_and_policy_mix(self):
+        a = self.event(1, first_ordinal=None)
+        b = self.event(2, safe=True, protocol=dict(PROTOCOL, version="v2", risk_rule="다른 규칙"))
+        preview = plan(self.p, Policy(task="stream"), assignment={a: "train", b: "test"})
+        report = fitness(self.p, preview)
+        for code in ("empty_split", "offset_unknown", "background_shared", "mixed_protocols", "mixed_rules"):
+            self.assertIn(code, report["findings"])
+        self.assertNotIn("background_shared", report["questions"]["contact"]["blocked_by"])
+        strict = fitness(self.p, preview, distinct_backgrounds=True)
+        self.assertIn("background_shared", strict["questions"]["contact"]["blocked_by"])
+        self.assertEqual(report["relationships"]["background"]["across_splits"], 1)
+
+    def test_object_removal_and_descendant_are_only_visual(self):
+        a = self.original(0)
+        boxes = {0: Box(11, 34, 19, 18), 11: Box(22, 34, 19, 18)}
+        child = render(self.p, a, "제거", Recipe(0, 12, motion=Motion("remove", boxes, {})))
+        grandchild = render(self.p, child, "후손", Recipe(0, 12))
+        for asset in (child, grandchild):
+            self.p.update(asset, rights="allowed")
+        self.accept(self.book.save(grandchild, Label("합성", "공", "표면", 0, 12, basis="관측"), "QA"))
+        preview = plan(self.p, Policy(composites=True, ratios=(1, 0, 0)))
+        report = fitness(self.p, preview)
+        self.assertEqual(report["counts"]["train"]["invalid"], 1)
+        source, = report["details"]["motion"]
+        self.assertEqual((source["asset"], source["selected"]), (child, False))
+        self.assertEqual(source["quality"]["background_only_frames"], 12)
+        self.assertIn("derivative", report["questions"]["contact"]["blocked_by"])
+        self.assertTrue(report["questions"]["visual"]["meets_checks"])
+        self.assertFalse(report["questions"]["replay"]["meets_checks"])
+
+    def test_catalog_race_bad_options_and_cancel(self):
+        self.original(0)
+        preview = plan(self.p, STREAM)
+        with patch.object(self.p, "catalog_stamp", side_effect=[1, 2]), self.assertRaises(Conflict):
+            fitness(self.p, preview)
+        for x in (True, -1, 1.5, "two"):
+            with self.assertRaises(ValueError):
+                fitness(self.p, preview, min_groups=x)
+        with self.assertRaises(Cancelled):
+            fitness(self.p, preview, progress=Mock(side_effect=Cancelled))
+
+
+class FitnessCliTests(CliCase):
+    def test_unready_output_exit_summary_details_and_no_overwrite(self):
+        self.scenario()
+        out = self.root / "질문.json"
+        result = self.cli("dataset", "fitness", "--summary")["result"]
+        self.assertNotIn("profiles", result)
+        self.assertTrue(result["questions"]["visual"]["meets_checks"])
+        failure = self.cli("dataset", "fitness", "--require", "risk", "--out", out, status=5)["error"]
+        self.assertEqual(failure["code"], "fitness_unmet")
+        self.assertEqual(failure["details"]["unmet"], ["risk"])
+        self.assertEqual(failure["details"]["report_sha256"], file_hash(out))
+        saved = json.loads(out.read_text())
+        self.assertEqual(saved["format"], "visualreflex.fitness/1")
+        self.assertEqual(len(saved["details"]["events"]), 4)
+        self.assertEqual(saved["catalog"]["eligible"], True)
+        self.assertNotIn(str(self.root), dumps(saved))
+        self.cli("dataset", "fitness", "--out", out, status=4)
+        self.cli("dataset", "fitness", "--min-before-ms", -1, status=2)
+        self.cli("dataset", "fitness", "--details", "--summary", status=2)
+        self.assertEqual(file_hash(out), failure["details"]["report_sha256"])
+
+    def test_plan_state_rechecked_and_batch_binds_saved_and_generated_plans(self):
+        self.original(0)
+        path = self.root / "plan.json"
+        planned = self.cli("dataset", "plan", "--task", "stream", "--out", path)["result"]
+        value = self.cli("dataset", "fitness", "--plan", path, "--require", "replay", "--details")["result"]
+        self.assertEqual(value["plan_sha256"], planned["plan_sha256"])
+        self.assertTrue(value["details"]["sources"])
+        spec = jobs(("prepare", "dataset", "plan", "--task", "stream", "--out", "plan.json"),
+                    ("check", "dataset", "fitness", "--plan", "@prepare.out", "--out", "quality.json"),
+                    ("prior", "dataset", "fitness", "--plan", str(path), "--summary"))
+        request = self.cli("batch", "check", spec)["result"]
+        root = self.root / "result"
+        result = self.cli("batch", "run", spec, "--out", root, "--confirm", request["confirmation"])["result"]
+        self.assertTrue(result["complete"])
+        self.assertTrue(self.cli("batch", "verify", root, "--sha256", result["latest_sha256"])["result"]["valid"])
+        self.original(1)
+        self.assertEqual(self.cli("dataset", "fitness", "--plan", path, status=4)["error"]["code"], "plan_changed")
+        version = freeze(self.p, "판본", plan(self.p, STREAM))
+        current = self.cli("dataset", "fitness", "--version", version, "--require", "replay")["result"]
+        self.assertEqual(current["version"], version)

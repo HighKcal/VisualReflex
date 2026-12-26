@@ -35,7 +35,7 @@ EXTERNAL = {
     **{f"edit {action}": {"queue": "file", "motion": "json"} for action in ("plan", "render", "preview")},
     **{f"label {action}": {"data": "json", "track": "json"} for action in ("draft", "revise")},
     **{f"dataset {action}": {"plan": "plan"}
-       for action in ("check", "groups", "selection", "distribution", "freeze")},
+       for action in ("check", "groups", "selection", "distribution", "fitness", "freeze")},
 }
 ALLOWED = INTERNAL | EXTERNAL.keys()
 
