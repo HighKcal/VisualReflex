@@ -406,8 +406,26 @@ def _revision(row, stale=False) -> Revision:
                     tuple(json.loads(row["warnings"])), stale)
 
 
-def _current(db, ctx: _Context, *, legacy_backgrounds=False) -> dict[str, Revision]:
-    rows = {r["id"]: r for r in db.execute(_CURRENT + " ORDER BY r.created,a.id")}
+def _current(db, ctx: _Context, *, legacy_backgrounds=False, asset=None, annotation=None,
+             reviewing=False) -> dict[str, Revision]:
+    query, args = _CURRENT, ()
+    if asset is not None or annotation is not None:
+        # Keep siblings for uniqueness and any existing proposals for reapproval.
+        # Follow annotation links, not just video parents. UNION terminates even
+        # on a corrupt cycle, which read() below still rejects.
+        if reviewing:
+            seed = """SELECT id FROM annotations WHERE asset=(SELECT asset FROM annotations WHERE id=?)
+                      UNION SELECT id FROM annotations WHERE parent=?"""
+            args = (annotation, annotation)
+        else:
+            seed = "SELECT id FROM annotations WHERE asset=? OR id=?"
+            args = (asset, annotation)
+        query = f"""WITH RECURSIVE wanted(id) AS (
+                      {seed}
+                      UNION SELECT a.parent FROM annotations a JOIN wanted w ON a.id=w.id
+                            WHERE a.parent IS NOT NULL
+                    ) """ + _CURRENT + " AND a.id IN wanted"
+    rows = {r["id"]: r for r in db.execute(query + " ORDER BY r.created,a.id", args)}
     found = {}
     visiting = set()
 
@@ -477,7 +495,7 @@ def propose_for_asset(db, child):
     if not source or not db.execute("SELECT 1 FROM annotations WHERE asset=?", source).fetchone():
         return
     ctx = _Context(db)
-    for parent in _current(db, ctx).values():
+    for parent in _current(db, ctx, asset=source[0]).values():
         if parent.asset == source[0] and parent.state == "approved" and not parent.stale:
             _proposal(db, ctx, parent, child)
 
@@ -588,7 +606,7 @@ class LabelBook:
 
     def latest(self, asset=None) -> list[Revision]:
         with self.project.db() as db:
-            rows = _current(db, _Context(db))
+            rows = _current(db, _Context(db), asset=asset)
         return [r for r in rows.values() if asset is None or r.asset == asset]
 
     def box_tracks(self, asset: str, start: int, stop: int) -> list[Revision]:
@@ -602,7 +620,7 @@ class LabelBook:
 
     def get(self, id) -> Revision:
         with self.project.db() as db:
-            return _load(_current(db, _Context(db)), id)
+            return _load(_current(db, _Context(db), annotation=id), id)
 
     def events(self) -> list[str]:
         by_name = {identity(r.label.event): r.label.event for r in self.latest() if r.state != "withdrawn"}
@@ -612,7 +630,7 @@ class LabelBook:
         with self.project.db() as db:
             rows = [_revision(r) for r in db.execute(_REV + " WHERE a.id=? ORDER BY r.rev", (id,))]
             if rows:
-                rows[-1] = _load(_current(db, _Context(db)), id)
+                rows[-1] = _load(_current(db, _Context(db), annotation=id), id)
             return rows
 
     def save(self, asset, label: Label, actor, *, annotation=None, expected=0, reason="") -> Revision:
@@ -622,7 +640,7 @@ class LabelBook:
     @staticmethod
     def _save(db, asset, label: Label, actor, *, annotation=None, expected=0, reason="", warnings=()):
         ctx = _Context(db)
-        current = _current(db, ctx)
+        current = _current(db, ctx, asset=asset, annotation=annotation)
         parent = old = None
         if annotation is not None:
             old = _load(current, annotation, expected)
@@ -643,7 +661,7 @@ class LabelBook:
     def transition(self, id, expected, state, actor, reason="") -> Revision:
         with self.project.db(True) as db:
             ctx = _Context(db)
-            current = _current(db, ctx)
+            current = _current(db, ctx, annotation=id, reviewing=True)
             old = _load(current, id, expected)
             transitions = {"submitted": {"draft", "proposed"}, "approved": {"submitted"},
                            "returned": {"submitted"}, "withdrawn": set(STATES) - {"withdrawn"}}
@@ -676,7 +694,7 @@ class LabelBook:
     def refresh(self, id, expected, actor) -> Revision:
         with self.project.db(True) as db:
             ctx = _Context(db)
-            current = _current(db, ctx)
+            current = _current(db, ctx, annotation=id)
             old = _load(current, id, expected)
             if not old.parent or old.state == "withdrawn":
                 raise ValueError("상위 원본 라벨과 연결된 활성 기록에서만 다시 제안할 수 있습니다.")

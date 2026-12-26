@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from support import movie
 from visualreflex.edit import Motion, Recipe
@@ -215,6 +216,69 @@ class LabelTests(unittest.TestCase):
         self.assertTrue(b.get(second.id).stale)
         self.approve(latest)
         self.assertTrue(b.get(second.id).stale)
+
+    def test_scoped_reads_match_catalog_and_decode_only_the_required_chain(self):
+        book = self.book
+        self.approve()
+        child = render(self.project, self.a, "편집", Recipe(0, 24))
+        self.approve(book.latest(child)[0])
+        grand = render(self.project, child, "후손", Recipe(0, 24))
+        leaf, = book.latest(grand)
+        other = self.asset(1)
+        book.save(other, self.label, "다른 영상")
+        book.save(self.a, replace(self.label, event="E18"), "다른 사건")
+        self.project.update(self.a, origin="recording")
+        expected = [r for r in book.latest() if r.asset == grand]
+        self.assertEqual(expected, [replace(leaf, stale=True)])
+        with patch.object(Label, "from_dict", wraps=Label.from_dict) as decode:
+            self.assertEqual(book.get(leaf.id), expected[0])
+            self.assertEqual(decode.call_count, 3)
+            decode.reset_mock()
+            self.assertEqual(book.latest(grand), expected)
+            self.assertEqual(decode.call_count, 3)
+        self.assertEqual(book.history(leaf.id)[-1], expected[0])
+        with self.assertRaisesRegex(ValueError, "다른 영상"):
+            book.save(other, leaf.label, "편집", annotation=leaf.id, expected=leaf.rev, reason="오선택")
+
+    def test_reapproval_revises_only_open_proposals_and_checks_sibling_duplicates(self):
+        book = self.book
+        source = self.approve()
+        child, retired = [render(self.project, self.a, title, Recipe(0, 24)) for title in ("편집", "철회")]
+        proposal, = book.latest(child)
+        old, = book.latest(retired)
+        book.transition(old.id, old.rev, "withdrawn", "검수", "철회")
+        edit = book.save(self.a, replace(source.label, notes="수정"), "작성",
+                         annotation=source.id, expected=source.rev, reason="메모")
+        approved = self.approve(edit)
+        revised, = book.latest(child)
+        self.assertEqual((revised.id, revised.rev, revised.parent_rev, revised.stale),
+                         (proposal.id, 2, approved.rev, False))
+        self.assertEqual(book.get(old.id).state, "withdrawn")
+        with self.assertRaisesRegex(ValueError, "다른 작업"):
+            book.transition(proposal.id, proposal.rev, "submitted", "검수")
+        book.save(child, replace(revised.label, event=revised.label.event.lower()), "별도 초안")
+        with self.assertRaisesRegex(ValueError, "이미"):
+            book.transition(revised.id, revised.rev, "submitted", "검수")
+
+    def test_scoped_reads_and_writes_reject_cycles_and_missing_parent_revisions(self):
+        source = self.approve()
+        child = render(self.project, self.a, "편집", Recipe(0, 24))
+        book = self.book
+        leaf, = book.latest(child)
+        for cycle in (True, False):
+            with self.subTest(cycle=cycle):
+                with self.project.db(True) as db:
+                    db.execute("UPDATE annotations SET parent=? WHERE id=?", (leaf.id if cycle else None, source.id))
+                    if not cycle:
+                        db.execute("DELETE FROM revisions WHERE annotation=?", (source.id,))
+                for action in (lambda: book.get(leaf.id), lambda: book.latest(child),
+                               lambda: book.history(leaf.id), lambda: book.refresh(leaf.id, 1, "검수"),
+                               lambda: book.transition(leaf.id, 1, "submitted", "검수"),
+                               lambda: book.save(child, self.label, "작성")):
+                    with self.assertRaisesRegex(ValueError, "상위 기록"):
+                        action()
+                self.assertEqual(self.project.rows("SELECT rev FROM revisions WHERE annotation=?", (leaf.id,)),
+                                 [{"rev": 1}])
 
     def test_validate_geometry_and_contradictions(self):
         info = self.project.asset(self.a)
