@@ -100,7 +100,7 @@ def _move(ctx, preview, moves):
 
 def _summary(preview, document, report):
     inputs, counts = preview.inputs, preview.counts()
-    notes = list(preview.warnings)
+    notes = preview.warnings + preview.input_warnings
     if len(preview.included) > len(preview.events):
         notes.append("한 사건에 여러 주석이 있습니다. 사건 ID 수와 출처 묶음 수를 따로 확인하세요.")
     if not preview.policy.local and any("로컬 전용" in s for s in preview.excluded.values()):

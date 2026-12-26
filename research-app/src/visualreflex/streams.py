@@ -187,8 +187,9 @@ def _process(folder, value, assets, paths, progress, stamps, *, writing=False, e
         require(writing or not handle.read(1), "연속 입력 목차 끝에 추가 자료가 있습니다.")
     pin = sha256(manifest).hexdigest()
     require(expected is None or pin == expected, "연속 입력 목차가 보관한 기준 지문과 다릅니다.")
+    availability, warnings = view.log.availability(keys.values())
     return dict(version=value["id"], manifest_sha256=pin, frames=total, streams=len(keys),
-                labels=len(value["included"]), by_split=by_split)
+                labels=len(value["included"]), by_split=by_split, availability=availability, warnings=warnings)
 
 
 def _run(project, release, folder, progress, *, export=False, expected=None):

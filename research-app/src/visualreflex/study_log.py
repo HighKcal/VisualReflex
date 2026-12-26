@@ -1,7 +1,7 @@
 """Append-only evidence log in the existing local DB. No names are authenticated."""
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import datetime
 import json
 import re
@@ -140,6 +140,7 @@ class Ledger:
         self.by_asset = defaultdict(set)
         self.by_label = {}
         self.readings = defaultdict(list)
+        self.proposers = defaultdict(set)
         self.uses = []
         self.head = None
         for row in rows:
@@ -175,6 +176,8 @@ class Ledger:
                 validate_answer(data["answer"], case["data"])
                 if kind == "reading":
                     self._add_reading(case, who, row)
+                else:
+                    self.proposers[case["id"]].add(who)
         elif kind == "use":
             _keys(data, ("release", "fingerprint", "split", "purpose", "experiment", "inputs"), "사용 이력")
             require(_hex(data["release"]) and _hex(data["fingerprint"], 64)
@@ -234,12 +237,29 @@ class Ledger:
         votes.append(row)
 
     def append(self, db, asset, kind, actor, data):
+        # Replay remains possible for old logs; an existing overlap holds the decision.
+        if kind in ("reading", "suggestion"):
+            other = (self.proposers[data["case"]] if kind == "reading" else
+                     {actor_key(v["actor"]) for v in self.readings[data["case"]]})
+            require(actor_key(actor) not in other, "같은 의뢰에서 제안과 독립 판독을 겸할 수 없습니다.")
         row = dict(id=uid(), asset=asset, kind=kind, actor=actor, created=now(), previous=self.head, data=data)
         row["sha256"] = digest(row)
         self.accept(row)
         db.execute("INSERT INTO work VALUES(?,?,?)", (asset, KEY + row["id"], dumps(row)))
         db.execute("INSERT OR REPLACE INTO settings VALUES(?,?)", (HEAD, self.head))
         return row
+
+    def source(self, asset):
+        row = self.sources.get(asset)
+        return row["data"]["source"] if row else None
+
+    def availability(self, inputs):
+        counts = Counter((self.source(a) or {}).get("availability", "unregistered") for a in inputs)
+        warnings = []
+        if counts["future"] or counts["unknown"] or counts["unregistered"]:
+            warnings.append(f"촬영 시점 정보 · 미래 장 사용 {counts['future']}편, 미상 {counts['unknown']}편, "
+                            f"미등록 {counts['unregistered']}편. 순서대로 읽어도 인과적인 입력을 보장하지 않습니다.")
+        return dict(counts), warnings
 
     def links(self):
         # Keep even corrected shooting IDs. Editing metadata must not allow a

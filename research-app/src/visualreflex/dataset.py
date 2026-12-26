@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from bisect import bisect_left
 from collections import Counter, defaultdict
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 import hashlib
 import json
 import zlib
@@ -106,6 +106,8 @@ class Plan:
     warnings: list[str]
     issues: list[str]
     stamp: str
+    # Diagnostic wording is not part of the frozen selection or restore checks.
+    input_warnings: list[str] = field(default_factory=list)
 
     @property
     def inputs(self):
@@ -360,7 +362,7 @@ def _historical_groups(history, wanted):
 
 
 def _plan(db, policy: Policy, *, locked=None, assignment=None, previous=None, history=None,
-          legacy_backgrounds=False, legacy_imports=False) -> Plan:
+          legacy_backgrounds=False, legacy_imports=False, new_release=True) -> Plan:
     assets = {r["id"]: dict(r) for r in db.execute("SELECT * FROM assets ORDER BY created,id")}
     edges = [dict(r) for r in db.execute("SELECT * FROM parents ORDER BY child,role")]
     parents = defaultdict(set)
@@ -378,7 +380,8 @@ def _plan(db, policy: Policy, *, locked=None, assignment=None, previous=None, hi
             links.add((row["asset"], row["reference"]))
     decisions = [dict(r) for r in db.execute("SELECT * FROM duplicate_links ORDER BY a,b")]
     from . import study_log
-    links.update(study_log.load(db).links())
+    ledger = study_log.load(db)
+    links.update(ledger.links())
     for pair in decisions:
         if pair["decision"] == "together":
             links.add((pair["a"], pair["b"]))
@@ -424,6 +427,15 @@ def _plan(db, policy: Policy, *, locked=None, assignment=None, previous=None, hi
                       "선택한 조건에 맞는 승인 라벨이 없습니다.")
     if policy.task == "stream" and not policy.group_sessions:
         issues.append("연속 입력은 같은 촬영 세션을 하나의 분할에 두세요.")
+    input_warnings = []
+    if policy.task == "stream":
+        input_warnings = ledger.availability(inputs)[1]
+        permitted = {"allowed", "local"} if policy.local else {"allowed"}
+        if new_release:
+            for case in ledger.active.values():
+                ref = case["data"]["evidence"]["reference"]
+                if case["asset"] in inputs and ref and assets[ref]["rights"] not in permitted:
+                    issues.append(f"조사 기록의 참조 영상 사용권을 확인하세요. {ref[:8]}")
     missing = [SPLIT_NAMES[s] for s, w in zip(SPLITS, policy.ratios)
                if w and not any(assignment.get(a) == s for a in inputs)]
     warnings.extend(_reference_warnings(current, included, ctx))
@@ -449,7 +461,8 @@ def _plan(db, policy: Policy, *, locked=None, assignment=None, previous=None, hi
                     [(r.id, r.rev, r.state, r.stale, r.label.to_dict()) for r in current.values()],
                     policy.to_dict(), previous, locked, assignment, sorted(included)])
     return Plan(policy, assets, graph, current, {a: root["origin"] for a, (root, _) in roots.items()},
-                composite, included, excluded, assignment, locked, warnings, list(dict.fromkeys(issues)), token)
+                composite, included, excluded, assignment, locked, warnings, list(dict.fromkeys(issues)), token,
+                input_warnings)
 
 
 def plan(project: Project, policy=Policy(), *, assignment=None) -> Plan:

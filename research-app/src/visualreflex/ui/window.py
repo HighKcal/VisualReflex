@@ -177,7 +177,8 @@ class Studio(QMainWindow):
             name = self.project.name
             self._project_title()
             self.project_button.setToolTip(f"{name}\n{self.project.root}")
-            self.setWindowTitle(f"{name}   ·   VisualReflex Studio")
+            if self.stack.currentWidget() is self.workspace:
+                self.setWindowTitle(f"{name}   ·   VisualReflex Studio")
 
     def _project_title(self):
         if self.project:

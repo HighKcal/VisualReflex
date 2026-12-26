@@ -7,7 +7,7 @@ from test_releases import Workspace
 from visualreflex import study, study_log
 from visualreflex.audit import verify_project
 from visualreflex.cli.inventory import collect
-from visualreflex.dataset import Policy, plan
+from visualreflex.dataset import Policy, digest, plan
 from visualreflex.labels import Label
 from visualreflex.media import file_hash
 from visualreflex.project import Conflict, dumps
@@ -176,6 +176,96 @@ class StudyTests(Workspace):
         with self.assertRaisesRegex(ValueError, "판독"):
             verify_stream(self.p, key, folder)
         self.assertEqual(verify_project(self.p)["assets"], 2)
+
+    def test_intervention_conflict_and_suggestion_roles(self):
+        asset, _, key = near_case(self)
+        study.suggest(self.p, key, "Agent", NEAR)
+        with self.assertRaisesRegex(ValueError, "겸할 수 없"):
+            study.record_reading(self.p, key, "ＡＧＥＮＴ", NEAR)
+        for who in ("A", "B"):
+            report = study.record_reading(self.p, key, who, dict(NEAR, anchor_kind="intervention"))
+        self.assertEqual(report["status"], "conflict")
+        with self.assertRaisesRegex(ValueError, "겸할 수 없"):
+            study.suggest(self.p, key, "a", NEAR)
+        value = snapshot(self.p, freeze(self.p, "stream", plan(self.p, Policy(task="stream"))))
+        self.assertIsNone(study.stream_truth(value, asset)["events"][0]["review"]["decision"])
+
+    def test_camera_identity_coverage_rights_and_reference_clock_damage(self):
+        a, b = self.original(0), self.original(1)
+        for key in (a, b):
+            self.p.update(key, origin="recording")
+            card = recorded(self.p, key)
+        self.p.update(b, role="reference", rights="pending")
+
+        def prepare():
+            proof = dict(EVIDENCE, kind="multiview", reference=b)
+            return study.prepare_case(self.p, a, "op", PROTOCOL, proof, start=2, stop=7)
+
+        self.p.align(a, b, [[0, 11]])
+        with self.assertRaisesRegex(ValueError, "카메라"):
+            prepare()
+        study.register_source(self.p, b, "op", dict(SOURCE, camera="B"), previous=card["id"])
+        with self.assertRaisesRegex(ValueError, "참조 화면"):
+            prepare()
+        self.p.align(a, b, [[0, 0], [9, 9]])
+        timeline = self.p.index(b).timeline
+        clock = dict(version=1, source_sha256=self.p.asset(b)["sha256"], stream=0,
+                     time_base=str(timeline.base), clock_id="B", reference="exposure_start",
+                     rows=[[i, t.pts, "measured", i * 10, i * 10 + 1, "모의"] for i, t in enumerate(timeline.stamps)])
+        clock["sha256"] = digest(clock)
+        self.p.save_work(b, "capture", clock)
+        key = prepare()["id"]
+        for who in ("A", "B"):
+            study.record_reading(self.p, key, who, SAFE)
+        with self.assertRaisesRegex(ValueError, "참조 영상 사용권"):
+            freeze(self.p, "blocked", plan(self.p, Policy(task="stream")))
+        self.p.update(b, rights="allowed")
+        self.assertEqual(study.cases(self.p)[0]["status"], "stale")
+        study.withdraw(self.p, key, "op", "새 권리")
+        key = prepare()["id"]
+        for who in ("A", "B"):
+            study.record_reading(self.p, key, who, SAFE)
+        version = freeze(self.p, "ready", plan(self.p, Policy(task="stream")))
+        clock["rows"][1][3] -= 1
+        with self.p.db(True) as db:
+            db.execute("UPDATE work SET value=? WHERE asset=? AND key='capture'", (dumps(clock), b))
+        self.assertEqual(study.cases(self.p)[0]["status"], "stale")
+        with self.assertRaisesRegex(ValueError, "판독"):
+            export_stream(self.p, version, self.root / "out")
+
+    def test_overlapping_original_camera_ordinals_do_not_duplicate_quiet_or_disagree_on_time(self):
+        a, b = self.original(0), self.original(1)
+        recorded(self.p, a)
+        recorded(self.p, b, dict(SOURCE, first_ordinal=19))
+        ordinary = study.prepare_case(self.p, b, "op", PROTOCOL, EVIDENCE, start=2, stop=7)
+        for actor in ("A", "B"):
+            study.record_reading(self.p, ordinary["id"], actor, SAFE)
+        with self.assertRaisesRegex(ValueError, "겹치"):
+            study.prepare_case(self.p, a, "op", PROTOCOL, EVIDENCE, start=3, stop=8)
+        r = self.approved(a, "E", outcome="clear", contact=None)
+        self.assertEqual(study.cases(self.p)[0]["status"], "stale")
+        study.withdraw(self.p, ordinary["id"], "op", "같은 촬영")
+        s = self.approved(b, "E", outcome="clear", contact=None)
+        for label, answer in ((r, NEAR), (s, dict(NEAR, anchor=[3, 4]))):
+            case = study.prepare_case(self.p, label.asset, "op", PROTOCOL, EVIDENCE,
+                                      label=label.id, revision=label.rev)
+            for actor in ("A", "B"):
+                study.record_reading(self.p, case["id"], actor, answer)
+        self.assertEqual([r["status"] for r in study.cases(self.p)], ["conflict", "conflict"])
+        study.withdraw(self.p, case["id"], "op", "시점 확인")
+        self.assertEqual(study.cases(self.p)[0]["status"], "agreed")
+
+    def test_future_input_warning_does_not_change_legacy_selection_or_hide_unmarked(self):
+        a = self.original(0)
+        recorded(self.p, a, dict(SOURCE, availability="future"))
+        self.original(1)
+        preview = plan(self.p, Policy(task="stream"))
+        self.assertTrue(any("미래 장 사용 1편" in s for s in preview.input_warnings))
+        version = freeze(self.p, "연속", preview)
+        result = export_stream(self.p, version, self.root / "future")
+        self.assertEqual(result["availability"], {"future": 1, "unregistered": 1})
+        self.assertEqual(result["warnings"], preview.input_warnings)
+        self.assertNotIn("input_warnings", snapshot(self.p, version))
 
     def test_invalid_rules_times_origins_and_evidence_are_rejected(self):
         a, r, key = near_case(self)

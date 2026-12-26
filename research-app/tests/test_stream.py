@@ -181,6 +181,54 @@ class StreamTests(CliCase):
             replay(self.folder, self.split, self.pin, lambda: consume)
         self.assertEqual(seen, [0])
 
+    def test_consumer_cannot_change_manifest_an_earlier_file_or_selected_folder(self):
+        self.original(1)
+        self.original(2)
+        self.publish(ratios=(100, 0, 0))
+        for path in (self.manifest, self.inputs / "time.jsonl", self.inputs / "other", self.inputs.parent / "extra"):
+            with self.subTest(file=path.name):
+                saved = path.read_bytes() if path.exists() else None
+                seen = []
+
+                def consume(frame):
+                    seen.append(frame.ordinal)
+                    if len(seen) == self.receipt["frames"]:
+                        path.write_bytes(b"changed")
+
+                with self.assertRaisesRegex(ValueError, "변경"):
+                    replay(self.folder, self.split, self.pin, lambda: consume)
+                if saved is None:
+                    path.unlink()
+                else:
+                    path.write_bytes(saved)
+        to_move = self.folder / "private"
+        self.assertEqual(replay(self.folder, self.split, self.pin,
+                                lambda: lambda _: to_move.rename(self.root / "별도") if to_move.exists() else None), 24)
+
+    def test_reader_rejects_impossible_prefix_status_and_duplicate_keys_even_with_matching_pin(self):
+        self.original(1)
+        self.publish()
+        data = self.manifest.read_bytes().replace(b'{"format"', b'{"format":"other","format"', 1)
+        self.manifest.write_bytes(data)
+        with self.assertRaisesRegex(ValueError, "중복"):
+            replay(self.folder, self.split, sha256(data).hexdigest(), self.fail)
+        path = self.inputs / "time.jsonl"
+        lines = path.read_bytes().splitlines(keepends=True)
+        for status in ("duplicate", "regression", "extra_key"):
+            second = dict(ordinal=1, pts_status=status, elapsed_pts_s=None)
+            lines[0] = b'{"ordinal":0,"pts_status":"missing","elapsed_pts_s":null}\n'
+            lines[1] = ((dumps(second) + "\n").encode() if status != "extra_key" else
+                        b'{"ordinal":1,"pts_status":"missing","pts_status":"no_origin","elapsed_pts_s":null}\n')
+            path.write_bytes(b"".join(lines))
+            self.first["files"]["time.jsonl"] = sha256(path.read_bytes()).hexdigest()
+            doc = _read(self.manifest)
+            doc["streams"] = self.rows
+            self.manifest.write_text(dumps(doc))
+            seen = []
+            with self.subTest(status=status), self.assertRaisesRegex(ValueError, "상태|중복"):
+                replay(self.folder, self.split, sha256(self.manifest.read_bytes()).hexdigest(), lambda: seen.append)
+            self.assertEqual(len(seen), 1)
+
     def test_rehash_cannot_change_timestamps_truth_or_pixels(self):
         self.original(1)
         self.publish()

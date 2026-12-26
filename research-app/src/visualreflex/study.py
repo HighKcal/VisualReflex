@@ -1,13 +1,16 @@
 """Supplementary investigation of original footage. Separate from Studio approvals."""
 from __future__ import annotations
 
+from bisect import bisect_left
 from collections import defaultdict
 import json
 
+from .capture import _fingerprint
 from .dataset import digest, read_snapshot
-from .labels import _Context, _current
-from .media import EDIT_TAG, check_files, quiet
-from .project import Conflict
+from .labels import _Context, _current, identity
+from .media import EDIT_TAG, Index, check_files, quiet
+from .project import Conflict, unpack
+from .timing import Sync
 from .study_log import (Ledger, actor_key, answers_match, load, participant, require, validate_answer,
                         validate_evidence, validate_protocol, validate_source)
 
@@ -27,10 +30,43 @@ def register_source(project, asset, actor, source, *, previous=None):
         return inventory.append(db, asset, "source", actor, dict(source=source, replaces=previous))
 
 
+def camera(source):
+    """Recording-scoped view. A second file alone does not imply a second camera."""
+    return identity(source["recording"]), identity(source["camera"])
+
+
+def _coverage(db, snapshot, assets, align, needed):
+    """All primary display ordinals with a reference frame, without clamping."""
+    if not needed:
+        return {}
+    samples = {r["asset"]: r["samples"] for r in snapshot["tables"]["frame_index"]} if snapshot else {}
+    times = {}
+
+    def timeline(key):
+        if key not in times:
+            meta = assets[key]["meta"]
+            if snapshot:
+                raw = samples[key]
+            else:
+                meta = json.loads(meta)
+                raw = unpack(db.execute("SELECT samples FROM frame_index WHERE asset=?", (key,)).fetchone()[0])
+            times[key] = Index.restore(meta, raw).timeline
+        return times[key]
+
+    coverage = {}
+    for key in needed:
+        if anchors := align.get(key):
+            left, right = map(timeline, key)
+            sync = Sync.fit((left.times[i], right.times[j]) for i, j in anchors)
+            coverage[key] = (bisect_left(left.times, -sync.offset / sync.scale),
+                             bisect_left(left.times, (right.end - sync.offset) / sync.scale))
+    return coverage
+
+
 class View:
     """Use the same adjudication and drift rules for live work and a frozen release."""
 
-    def __init__(self, db=None, *, snapshot=None):
+    def __init__(self, db=None, *, snapshot=None, preparing=None):
         self.actors = defaultdict(set)
         if snapshot is not None:
             tables = snapshot["tables"]
@@ -55,6 +91,16 @@ class View:
                            for k, r in _current(db, ctx).items()}
             for key, actor in db.execute("SELECT annotation,actor FROM revisions"):
                 self.actors[key].add(participant(actor))
+        self.bad_clocks = {a for a, clock in self.clocks.items()
+                           if not isinstance(clock, dict) or clock.get("sha256") != _fingerprint(clock)}
+        pairs = {(r["asset"], r["data"]["evidence"]["reference"]) for r in self.log.active.values()
+                 if r["data"]["evidence"]["reference"]}
+        if preparing and preparing[1]:
+            pairs.add(preparing)
+        self.coverage = _coverage(db, snapshot, self.assets, self.align, pairs)
+        self.cameras = defaultdict(list)
+        for asset in self.log.sources:
+            self.cameras[camera(self.log.source(asset))].append(asset)
         self.marked = defaultdict(list)
         for r in self.latest.values():
             if r["state"] != "withdrawn":
@@ -62,6 +108,7 @@ class View:
         self.labels = defaultdict(list)
         for key, r in self.latest.items():
             self.labels[r["asset"]].append(key)
+        self._checked_head = None
 
     def requests(self, asset):
         return [self.log.active[key] for key in sorted(self.log.by_asset[asset])]
@@ -69,6 +116,7 @@ class View:
     def _source(self, asset):
         info = self.assets[asset]
         require(asset in self.log.sources, "촬영 정보를 먼저 등록하세요. study source")
+        require(asset not in self.bad_clocks, "촬영 기록의 내용 지문이 다릅니다.")
         require(info["kind"] == "original" and not info["archived"]
                 and info["origin"] in ("simulation", "recording"), "보관되지 않은 실사 또는 모의 원본이 필요합니다.")
         return dict(card=self.log.sources[asset]["id"], clock=(self.clocks.get(asset) or {}).get("sha256"),
@@ -95,6 +143,11 @@ class View:
                     and (primary["sha256"], self._stream(asset)) != (secondary["sha256"], self._stream(ref)),
                     "다른 시점의 참조용 원본이 필요합니다.")
             require(pairs, "복수 시점은 공통 시각의 대응 쌍을 먼저 저장하세요. sync set")
+            require(camera(self.log.source(asset))[1] != camera(self.log.source(ref))[1],
+                    "복수 시점은 서로 다른 카메라 ID와 자료를 지정하세요.")
+            start, stop = self.coverage[asset, ref]
+            require(start <= lo and hi <= stop,
+                    f"동기화한 참조 화면은 주 영상 순번 [{start}, {stop})에만 대응합니다. 의뢰 전 구간을 확인하세요.")
             sources.append(secondary)
         payload = None
         if label is not None:
@@ -113,13 +166,29 @@ class View:
         else:
             require(not any(i < hi and j > lo for i, j in self.marked[asset]),
                     "일반 관측 구간이 사건 주석과 겹칩니다. 미작업을 비위험으로 처리하지 않습니다.")
+            self._check_ordinary(asset, lo, hi)
         return digest([sources, pairs, payload])
+
+    def _check_ordinary(self, asset, lo, hi):
+        card = self.log.source(asset)
+        for other in self.cameras[camera(card)]:
+            if other == asset:
+                continue
+            start = card["first_ordinal"]
+            second = self.log.source(other)["first_ordinal"]
+            intervals = self.marked[other] + [(r["data"]["start"], r["data"]["stop"])
+                                               for r in self.requests(other) if not r["data"]["label"]]
+            if intervals:
+                require(start is not None and second is not None,
+                        "같은 촬영과 카메라에 다른 기록이 있습니다. 두 원본의 촬영 시작 순번을 먼저 확인하세요.")
+                require(not any(i + second < hi + start and j + second > lo + start for i, j in intervals),
+                        "같은 촬영·카메라의 다른 영상에 겹치는 사건 또는 일반 관측 구간이 있습니다.")
 
     def _stream(self, asset):
         meta = self.assets[asset]["meta"]
         return (json.loads(meta) if isinstance(meta, str) else meta)["stream"]
 
-    def describe(self, row, *, blind=False):
+    def _assess(self, row, *, blind=False):
         data, asset, key = row["data"], row["asset"], row["id"]
         label = data["label"]
         votes = self.log.readings[key]
@@ -139,9 +208,13 @@ class View:
                 for field in ("outcome", "risk", "first_seen", "contact"):
                     if digest(saved[field]) != digest(decision[field]):
                         reasons.append(f"승인 주석과 독립 판독의 {field} 불일치")
+                if saved["intervention"] == "none" and decision["anchor_kind"] == "intervention":
+                    reasons.append("무개입으로 승인한 주석과 개입 기준 시각이 충돌합니다.")
             if reasons:
                 status = "conflict"
         try:
+            require(not any(actor_key(r["actor"]) in self.log.proposers[key] for r in votes),
+                    "같은 의뢰에서 제안자가 독립 판독에 참여했습니다. 다시 의뢰하세요.")
             require(self.binding(asset, data) == data["binding"], "촬영 정보·시계·영상 대응 또는 근거가 바뀌었습니다.")
         except ValueError as exc:
             status = "stale"
@@ -151,6 +224,52 @@ class View:
                     status=status, readings=[] if blind else readings, decision=None if blind else decision,
                     reasons=[] if blind else reasons, protocol_sha256=digest(data["protocol"]),
                     **{k: data[k] for k in ("start", "stop", "protocol", "evidence", "clock_id")})
+
+    def _inconsistent(self):
+        # Compare only completed decisions about the same subject, target and
+        # protocol. Frame numbers from distinct cameras have no common origin.
+        if self._checked_head == self.log.head:
+            return self._conflicts
+        values, intervals = defaultdict(dict), defaultdict(dict)
+        for key, row in self.log.active.items():
+            label = row["data"]["label"]
+            if not label or len(self.log.readings[key]) < 2:
+                continue
+            report = self._assess(row)
+            if report["status"] not in ("agreed", "adjudicated"):
+                continue
+            answer = report["decision"]
+            saved = self.latest[label]["data"]
+            event = (identity(saved["event"]), identity(saved["subject"]), report["protocol_sha256"])
+            for field in ("outcome", "risk", "passage", "physical_direction", "anchor_kind"):
+                if answer[field] not in ("", "unknown"):
+                    values[event, field][key] = identity(answer[field])
+            asset = row["asset"]
+            source = self.log.source(asset)
+            offset = source["first_ordinal"]
+            scope = camera(source) if offset is not None else asset
+            for field in ("anchor", "contact"):
+                if span := answer[field]:
+                    intervals[event, scope, field][key] = [n + (offset or 0) for n in span]
+            if answer["anchor_ns"]:
+                intervals[event, report["clock_id"], "ns"][key] = answer["anchor_ns"]
+        conflicts = set()
+        for rows in values.values():
+            if len(set(rows.values())) > 1:
+                conflicts.update(rows)
+        for rows in intervals.values():
+            if max(start for start, _ in rows.values()) >= min(stop for _, stop in rows.values()):
+                conflicts.update(rows)
+        self._conflicts, self._checked_head = conflicts, self.log.head
+        return conflicts
+
+    def describe(self, row, *, blind=False):
+        report = self._assess(row, blind=blind)
+        if report["status"] in ("agreed", "adjudicated") and row["id"] in self._inconsistent():
+            report["status"] = "conflict"
+            if not blind:
+                report["reasons"].append("같은 사건·물체·규약의 다른 의뢰와 판정 또는 기준 구간이 충돌합니다.")
+        return report
 
     def truth(self, asset, included):
         source = self.log.sources.get(asset)
@@ -203,7 +322,7 @@ def prepare_case(project, asset, actor, protocol, evidence, *, label=None, revis
     require((label is None) == (revision is None), "이벤트 의뢰에는 주석 ID와 수정본을 함께 지정하세요.")
     stamps = _verify(project, asset, evidence, progress)
     with project.db(True) as db:
-        view = View(db)
+        view = View(db, preparing=(asset, evidence["reference"]))
         excluded = {actor_key(actor)}
         if label is not None:
             require(start is None and stop is None, "사건 의뢰에는 승인된 구간을 그대로 사용합니다.")

@@ -46,8 +46,12 @@ def _check_file(path, handle, stamp):
              "읽는 동안 연속 입력 파일이 변경됐습니다.")
 
 
-def _directory(path, names=None):
-    _require(stat.S_ISDIR(path.lstat().st_mode), "링크가 아닌 연속 입력 폴더가 필요합니다.")
+def _directory(path, names=None, *, guard=None):
+    info = path.lstat()
+    _require(stat.S_ISDIR(info.st_mode), "링크가 아닌 연속 입력 폴더가 필요합니다.")
+    if guard is not None:
+        stamp = info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns
+        _require(guard.setdefault(path, stamp) == stamp, "읽는 동안 연속 입력 폴더가 변경됐습니다.")
     if names is not None:
         _require({p.name for p in path.iterdir()} == set(names), "연속 입력 폴더에 누락되거나 추가된 항목이 있습니다.")
     return path
@@ -55,6 +59,12 @@ def _directory(path, names=None):
 
 def _hash(value):
     return isinstance(value, str) and re.fullmatch("[0-9a-f]{64}", value)
+
+
+def _unique(pairs):
+    row = dict(pairs)
+    _require(len(row) == len(pairs), "연속 입력 JSON에 중복 키가 있습니다.")
+    return row
 
 
 def _manifest(folder, expected):
@@ -65,7 +75,7 @@ def _manifest(folder, expected):
         raw = handle.read(stamp[2] + 1)
         _check_file(path, handle, stamp)
     _require(sha256(raw).hexdigest() == expected, "목차가 보관한 기준 지문과 다릅니다.")
-    doc = json.loads(raw.decode("utf-8"))
+    doc = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique)
     _require(isinstance(doc, dict) and set(doc) == {"format", "snapshot_sha256", "private_sha256", "streams"}
              and doc["format"] == FORMAT and _hash(doc["snapshot_sha256"]) and _hash(doc["private_sha256"])
              and isinstance(doc["streams"], list) and doc["streams"], "연속 입력 형식 또는 목록이 잘못됐습니다.")
@@ -79,7 +89,7 @@ def _manifest(folder, expected):
         _require(isinstance(row["files"], dict) and set(row["files"]) == set(INPUT)
                  and all(_hash(value) for value in row["files"].values()), "연속 입력의 파일 지문을 확인하세요.")
         seen.add(row["key"])
-    return doc["streams"]
+    return doc["streams"], stamp
 
 
 def _max_encoded(size):
@@ -103,10 +113,10 @@ def read_rgb(handle, width, height):
     return prefix, encoded, np.frombuffer(raw, dtype=np.uint8).reshape(height, width, 3)
 
 
-def _time(handle, ordinal, previous):
+def _time(handle, ordinal, previous, seen_pts):
     line = handle.readline(MAX_TIME_LINE)
     _require(line.endswith(b"\n"), "표시 시각 행이 잘리거나 너무 깁니다.")
-    row = json.loads(line.decode("utf-8"))
+    row = json.loads(line.decode("utf-8"), object_pairs_hook=_unique)
     _require(isinstance(row, dict) and set(row) == {"ordinal", "pts_status", "elapsed_pts_s"}
              and type(row["ordinal"]) is int and row["ordinal"] == ordinal, "표시 순번·시각 필드가 다릅니다.")
     status, elapsed = row["pts_status"], row["elapsed_pts_s"]
@@ -118,6 +128,7 @@ def _time(handle, ordinal, previous):
                  "관측한 경과 PTS가 증가하지 않습니다.")
     else:
         _require(status in ("missing", "duplicate", "regression", "no_origin") and elapsed is None
+                 and (seen_pts or status not in ("duplicate", "regression"))
                  and (ordinal or status == "missing") and (status != "no_origin" or previous is None),
                  "경과 PTS와 누락·이상 상태가 맞지 않습니다.")
     return status, elapsed
@@ -132,11 +143,14 @@ def replay(folder, split, expected, begin):
     """
     _require(split in SPLITS, "train, val, test 중 한 분할을 지정하세요.")
     folder = Path(folder).expanduser().absolute()
-    rows = [row for row in _manifest(folder, expected) if row["split"] == split]
-    root = _directory(_directory(folder / "inputs") / split, [row["key"] for row in rows])
+    entries, stamp = _manifest(folder, expected)
+    rows = [row for row in entries if row["split"] == split]
+    directories = {}
+    root = _directory(_directory(folder / "inputs") / split, [row["key"] for row in rows], guard=directories)
+    files_seen = {folder / "manifest.json": stamp}
     checked = []
     for row in rows:
-        directory = _directory(root / row["key"], INPUT)
+        directory = _directory(root / row["key"], INPUT, guard=directories)
         files = []
         block_size = 4 + _max_encoded(3 * row["width"] * row["height"])
         for name in INPUT:
@@ -149,17 +163,30 @@ def replay(folder, split, expected, begin):
                          f"{name}의 지문이 목차와 다릅니다.")
                 _check_file(path, handle, stamp)
             files.append((path, stamp))
+            files_seen[path] = stamp
         checked.append((row, files))
 
+    def unchanged():
+        # Do not inspect private evidence or other splits, even at completion.
+        _directory(folder)
+        _directory(folder / "inputs")
+        for directory in directories:
+            _directory(directory, guard=directories)
+        for file, saved in files_seen.items():
+            _require(_stamp(file.lstat()) == saved, "읽는 동안 연속 입력 파일이 변경됐습니다.")
+
+    unchanged()
     count = 0
     for row, ((times, t_stamp), (images, i_stamp)) in checked:
         consumer = begin()
         previous = None
+        seen_pts = False
         with times.open("rb") as clock, images.open("rb") as rgb:
             _check_file(times, clock, t_stamp)
             _check_file(images, rgb, i_stamp)
             for ordinal in range(row["frames"]):
-                status, elapsed = _time(clock, ordinal, previous)
+                status, elapsed = _time(clock, ordinal, previous, seen_pts)
+                seen_pts |= status in ("observed", "no_origin")
                 if elapsed is not None:
                     previous = elapsed
                 pixels = read_rgb(rgb, row["width"], row["height"])[2]
@@ -170,4 +197,5 @@ def replay(folder, split, expected, begin):
             _require(not clock.read(1) and not rgb.read(1), "연속 입력 끝에 추가 자료가 있습니다.")
             _check_file(times, clock, t_stamp)
             _check_file(images, rgb, i_stamp)
+    unchanged()
     return count

@@ -259,7 +259,7 @@ class SplitPanel(QWidget):
             counts.append(f"{SPLIT_NAMES[s]}  {n['assets']:,}편{share}  /  "
                           f"{n['groups']:,}묶음  /  {n['events']:,}사건  /  {n['labels']:,}라벨")
         self.counts.setText("      ".join(counts))
-        notes = result.issues + result.warnings
+        notes = result.issues + result.warnings + result.input_warnings
         if self.owner.reference_report and self.owner.reference_report.summary not in notes:
             notes.insert(0, self.owner.reference_report.summary)
         text = _readable("\n".join(notes), result.assets)
@@ -650,7 +650,7 @@ class DatasetDialog(QDialog):
         if not preview or preview.issues or (self.reference_report and self.reference_report.blocked):
             return
         summary = f"{TASKS[preview.policy.task]}  ·  {len(preview.inputs)}편  ·  {len(preview.included)}라벨"
-        warning = "\n".join(preview.warnings)
+        warning = "\n".join(preview.warnings + preview.input_warnings)
         question = (summary + "\n이 판본에 사용한 묶음의 분할은 이후에도 고정됩니다.\n" +
                     (warning + "\n" if warning else "") + "\n새 판본 이름")
         name, ok = QInputDialog.getText(self, "검증 후 판본 고정", question)

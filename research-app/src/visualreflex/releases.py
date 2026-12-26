@@ -164,7 +164,7 @@ def _version_plan(db, old):
     policy = Policy.from_dict(old["policy"])
     if history and history["policy"]["group_sessions"]:
         policy = replace(policy, group_sessions=True)
-    return _plan(db, policy, locked=locked, previous=previous, history=history)
+    return _plan(db, policy, locked=locked, previous=previous, history=history, new_release=False)
 
 
 def audit_version(project: Project, release: str):
@@ -374,6 +374,7 @@ def restore_bundle(folder: Path, target: Path, progress=quiet) -> Project:
             with p.db(True) as db:
                 policy = Policy.from_dict(value["policy"])
                 params = {k: value[k] for k in ("locked", "assignment", "previous")}
+                params["new_release"] = False
                 check = _plan(db, policy, **params)
                 expected = {k: value[k] for k in _selection(check)}
                 # Reconstruct historical decisions only for this comparison.
