@@ -369,7 +369,11 @@ class Reader(AbstractContextManager):
         if i in self._cache:
             self._cache.move_to_end(i)
             return self._cache[i]
-        if self._container is None or i < self._next or (self._seekable and i >= self._next + 24):
+        # Seeking within the same GOP would decode the prefix again. Key flags
+        # only guide the choice of path. Both paths verify PTS and RGB.
+        jump = (self._seekable and i >= self._next + 24 and
+                any(self.index.timeline.stamps[n].key for n in range(i, self._next, -1)))
+        if self._container is None or i < self._next or jump:
             if i < 8 or not self._seek(i):
                 self._open()
         for attempt in range(2):

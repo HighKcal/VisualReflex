@@ -19,7 +19,7 @@ def sample(i, width=160, height=90, variant=0, blank=False):
     return rgb
 
 
-def movie(path: Path, count=24, *, variant=0, blank=False, h264=False, rotate=0,
+def movie(path: Path, count=24, *, variant=0, blank=False, h264=False, keyint=12, rotate=0,
           mirror=False, size=(160, 90), sar=Fraction(1), start=0):
     base = Fraction(1, 90000)
     with av.open(str(path), "w", format="mov", options={
@@ -33,7 +33,7 @@ def movie(path: Path, count=24, *, variant=0, blank=False, h264=False, rotate=0,
         ctx.sample_aspect_ratio = sar
         s.set_display_rotation(rotate, hflip=mirror)
         if h264:
-            ctx.options = {"x264-params": "keyint=12:bframes=2:b-adapt=0"}
+            ctx.options = {"x264-params": f"keyint={keyint}:bframes=2:b-adapt=0"}
         c.start_encoding()
         ticks = {}
         t = start

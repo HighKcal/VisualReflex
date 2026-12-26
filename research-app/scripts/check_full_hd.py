@@ -276,7 +276,8 @@ def run_checks(run, result):
         anchors = [0, COUNT // 2, COUNT - 1]
         order = anchors + rng.sample([i for i in range(COUNT) if i not in anchors], 45)
         traces, stats = {}, {}
-        for name, targets in (("sequential_1", range(COUNT)), ("sequential_2", range(COUNT)), ("seek", order)):
+        for name, targets in (("sequential_1", range(COUNT)), ("sequential_2", range(COUNT)),
+                              ("seek", order), ("sparse", range(0, COUNT, 30))):
             with measure(times, name):
                 data = reads(path, index, targets, repeat=name == "seek")
             traces[name] = data

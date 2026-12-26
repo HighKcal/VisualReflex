@@ -3,6 +3,7 @@ import unittest
 from fractions import Fraction
 from pathlib import Path
 from random import Random
+from unittest.mock import patch
 
 import av
 import numpy as np
@@ -43,6 +44,17 @@ class MediaTests(unittest.TestCase):
         with Reader(self.path, index, cache_bytes=0) as r:
             for i in order:
                 np.testing.assert_array_equal(r.frame(i), decoded[i])
+
+    def test_sparse_forward_reads_only_seek_past_another_keyframe(self):
+        movie(self.path, count=112, h264=True, keyint=72)
+        index = scan(self.path)
+        self.assertEqual([i for i, s in enumerate(index.timeline.stamps) if s.key], [0, 72])
+        with av.open(str(self.path)) as src:
+            expected = [f.to_ndarray(format="rgb24") for f in src.decode(video=0)]
+        with Reader(self.path, index, cache_bytes=0) as r, patch.object(r, "_seek", wraps=r._seek) as seek:
+            for i in (0, 30, 60, 90, 91, 18, 55, 108):
+                np.testing.assert_array_equal(r.frame(i), expected[i])
+            self.assertEqual([call.args[0] for call in seek.call_args_list], [90, 18, 108])
 
     def test_display_matrix(self):
         for k in range(4):
