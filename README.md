@@ -2,7 +2,7 @@
 
 눈앞으로 날아오는 공을 보고 정체를 알아차리기 전에 몸을 피하는 반응에서 출발한 컴퓨터 비전 연구 프로젝트입니다. 영상에서 물체의 움직임과 크기 변화를 읽어 충돌 위험과 접근 방향을 얼마나 일찍 판단할 수 있는지 연구합니다.
 
-**현재 공개하는 도구는 [VisualReflex Studio 0.2.0](research-app/README.md)입니다.** Ubuntu에서 촬영 영상을 관찰·편집하고, 사건 판독과 데이터 분할을 검토하고, 연구 입력을 검증할 수 있습니다. GUI와 CLI가 같은 영상 처리와 검증 코드를 사용합니다.
+**현재 공개하는 도구는 [VisualReflex Studio 0.2.1](research-app/README.md)입니다.** Ubuntu에서 촬영 영상을 관찰·편집하고, 사건 판독과 데이터 분할을 검토하고, 연구 입력을 검증할 수 있습니다. GUI와 CLI가 같은 영상 처리와 검증 코드를 사용합니다.
 
 [설치와 첫 실행](research-app/README.md#환경-설정) · [GUI 안내](research-app/docs/START.md) · [CLI 안내](research-app/docs/CLI.md) · [검증 범위](research-app/docs/VALIDATION.md) · [개발 인수인계](research-app/docs/HANDOFF.md)
 
