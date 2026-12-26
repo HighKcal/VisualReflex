@@ -84,11 +84,13 @@ p="$work/연습.vrstudio"
 
 ### 다른 프로젝트의 과거 노출 대조
 
+`release footprint VERSION --out old.vrref`로 해당 판본까지 고정한 비공개 분할 대조표를 만든다. 새 프로젝트에서 `dataset plan --reference old.vrref --out PLAN`으로 미작업 연속 입력과 관련 묶음까지 확인한다. `references`에 이전 판본 ID와 지문, `exposed_assets`가 함께 표시된다. 파일 지문과 ID 정보가 있으므로 이 표도 외부에 올리지 않는다.
+
 `dataset plan --reference OLD/dataset.json --out PLAN`으로 [기존 분할](SPLIT.md#다른-프로젝트의-기존-분할-대조)을 대조한다. 사건표 CSV 또는 JSONL도 허용한다. `--reference`를 반복하면 표 사이에 이어지는 관계까지 확인한다. `dataset check PLAN`의 `comparison`에서 연결 근거와 배정 차이, 과거 기록 간 충돌을 읽는다.
 
-`dataset check PLAN`의 `evidence.items`는 충돌·차이가 있는 연결에 속한 **사건표 행**을 보여 준다. 보류된 경우 `error.details.evidence`에 있다. `--limit`(기본 10), `--offset`으로 넘기고 일치한 연결까지 보려면 `--include-matches`를 쓴다. 대조한 표 전체 행 수나 고유 사건 수, 충돌 개수와 구분한다.
+`dataset check PLAN`의 `evidence.items`는 충돌·차이가 있는 연결에 속한 **대조표의 영상 또는 사건표 행**을 보여 준다. 보류된 경우 `error.details.evidence`에 있다. `--limit`(기본 10), `--offset`으로 넘기고 일치한 연결까지 보려면 `--include-matches`를 쓴다. 대조한 표 전체 행 수나 고유 사건 수, 충돌 개수와 구분한다.
 
-- `reference`는 `references`의 0 기준 위치다. `row`는 헤더·빈 줄을 제외한 1 기준 레코드 번호다. `record`에서 표가 주장하는 사건·판본·라벨 수정 번호·영상·스트림·분할과 구간을 읽는다. 표에 기록한 범위를 사용할 수 없으면 구간은 null이다.
+- `reference`는 `references`의 0 기준 위치다. `row`는 헤더·빈 줄을 제외한 1 기준 레코드 번호다. `.vrref`에서는 저장된 묶음과 영상 순서로 1부터 세며, 사건명과 촬영 묶음은 지문으로 대조한다. `record`에서 표가 주장하는 사건·판본·라벨 수정 번호·영상·스트림·분할과 구간을 읽는다. 표에 기록한 범위를 사용할 수 없으면 구간은 null이다.
 - `same_file`은 파일 지문이 같은 로컬 영상이다. 스트림 번호는 따로 대조한다. `local_groups`의 `split`은 새 계획의 배정, `locked_splits`는 누적 노출로 고정된 모든 배정이다. 정확히 하나일 때만 `locked`가 그 값을 갖는다. 이력이 다른 두 묶음을 합친 경우 양쪽 배정을 확인한다. `reference_splits`는 간접 연결을 포함한 대조 기록의 분할 목록이다. 이벤트명이 같아 연결된 별개 촬영본일 수도 있어 출처를 확인한다.
 - `reference_conflict`는 대조 기록끼리, `locked_conflict`는 과거 노출과 대조 기록이 충돌한다. `assignment_diff`는 미고정 사용 묶음의 배정 차이, `inactive_diff`는 미사용 묶음만 다른 경우다. `match`는 연결된 배정 일치다. 실제 학습·시험에 사용한 사실은 별도 실험 기록으로 확인한다.
 

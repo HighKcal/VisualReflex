@@ -143,7 +143,7 @@ class SplitPanel(QWidget):
         self.freeze = button("판본 고정", owner.save_version, primary=True, name="freezeDataset")
         self.stats = button("분할 구성표", lambda: show_distribution(owner, preview=self.current),
                             tip="사건·주석·PNG·객체 박스 수와 판정별 분포를 비교합니다.")
-        self.cross = button("기존 분할 대조…", self.compare, tip="다른 프로젝트의 dataset.json, 사건표 CSV·JSONL과 대조합니다.")
+        self.cross = button("기존 분할 대조…", self.compare, tip="다른 프로젝트의 .vrref, dataset.json, 사건표 CSV·JSONL과 대조합니다.")
         self.stats.setEnabled(False)
         self.summary.setWordWrap(True)
         grid = pad(QGridLayout(), 0, 8)

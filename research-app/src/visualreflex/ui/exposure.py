@@ -45,7 +45,7 @@ class ReferenceDialog(QDialog):
         self.details.setAccessibleName("출처와 과거 배정 대조 결과")
         self.apply = button("배정 맞추고 대조 유지", self.align, primary=True)
         self.keep = button("대조 유지", self.accept)
-        note = label("dataset.json 또는 사건표 CSV·JSONL을 고릅니다. 대조는 이 데이터셋 창을 닫을 때까지 적용됩니다. "
+        note = label("분할 대조표(.vrref), dataset.json 또는 사건표 CSV·JSONL을 고릅니다. 대조는 이 데이터셋 창을 닫을 때까지 적용됩니다. "
                      "파일과 주석은 수정하지 않으며, 과거 배정이 충돌하면 고정할 수 없습니다.", "muted")
         note.setWordWrap(True)
         layout = pad(QVBoxLayout(self), 16, 10)
@@ -62,7 +62,8 @@ class ReferenceDialog(QDialog):
         with QSignalBlocker(self.listing):
             self.listing.clear()
             for item in self.references:
-                self.listing.addItem(f"{item.labels:,}건   ·   {item.sha256[:12]}   ·   {item.path}")
+                count = f"노출 영상 {len(item.associations):,}편" if item.release else f"{item.labels:,}건"
+                self.listing.addItem(f"{count}   ·   {item.sha256[:12]}   ·   {item.path}")
                 self.listing.item(self.listing.count()-1).setToolTip(str(item.path))
             self.listing.setCurrentRow(len(self.references)-1)
         self.remove.setEnabled(bool(self.references))
@@ -73,6 +74,7 @@ class ReferenceDialog(QDialog):
         if not self.references:
             self.summary.setText("대조 자료 없음")
             self.details.setPlainText(
+                "CLI release footprint로 만든 .vrref에는 주석 없이 노출된 원본과 과거 배정도 들어갑니다.\n"
                 "전체 연구용 폴더는 dataset.json을 고르면 사건표의 판본과 지문을 확인합니다.\n"
                 "부분 사건표는 기록된 분할로만 비교합니다.\n\n"
                 "같은 사건 ID, 영상·참조 파일, 주석, 현재와 이전 출처 묶음을 연결합니다. "
@@ -108,8 +110,8 @@ class ReferenceDialog(QDialog):
         self.details.setPlainText("\n\n".join((*entries, *r.details)))
 
     def choose(self):
-        paths, _ = QFileDialog.getOpenFileNames(self, "dataset.json 또는 사건표 열기", "",
-                                                "연구용 목차 또는 사건표 (dataset.json *.csv *.jsonl)")
+        paths, _ = QFileDialog.getOpenFileNames(self, "분할 대조표, dataset.json 또는 사건표 열기", "",
+                                                "분할 대조 자료 (*.vrref dataset.json *.csv *.jsonl)")
         if paths:
             result = run_job(self, "기존 분할 읽기", lambda p: [read_reference(Path(path), p) for path in paths])
             if result:

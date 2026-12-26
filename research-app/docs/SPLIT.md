@@ -25,7 +25,7 @@ issues = graph.audit(assignment, locked=prior)
 
 ## 다른 프로젝트의 기존 분할 대조
 
-1. **B → 분할 · 누수 검사**에서 과제와 조건을 적용한 뒤 **기존 분할 대조… → 자료 추가…**를 누른다. 다른 연구용 폴더의 `dataset.json`을 고르면 같은 폴더의 `events.jsonl`과 판본·행 수·내용 지문을 대조한다. CSV·JSONL 사건표만 고르면 표에 적힌 분할을 그대로 비교한다. 서로 다른 폴더의 자료를 여러 번 추가할 수 있다.
+1. **B → 분할 · 누수 검사**에서 과제와 조건을 적용한 뒤 **기존 분할 대조… → 자료 추가…**를 누른다. 주석이 없는 영상까지 확인하려면 아래의 **누적 분할 대조표**(`.vrref`)를 고른다. 연구용 폴더의 `dataset.json`을 고르면 같은 폴더의 `events.jsonl`과 판본·행 수·내용 지문을 대조한다. CSV·JSONL 사건표만 고르면 표에 적힌 분할을 그대로 비교한다. 서로 다른 폴더의 자료를 여러 번 추가할 수 있다.
 2. 같은 사건 ID, 같은 파일·참조 파일, 영상·주석 ID, 출처 묶음과 이전 지문으로 연결 근거를 살핀다. 사건 ID는 프로젝트 사이에서도 같은 의미로 쓴다고 가정한다. 별도 이름을 쓴 사건이나 표에서 빠진 근거는 직접 확인한다. **배정 차이**는 옮길 수 있는 현재 묶음, **기존 기록 충돌**은 서로 다른 과거 분할의 증거가 겹친 경우다. 같은 충돌이 여러 근거에서 보일 수 있다.
 3. **배정 맞추고 대조 유지**는 누적 배정이 없는 묶음 전체를 기존 분할에 맞춘다. 관련 없는 묶음은 그대로 둔다. **대조 유지**는 현재 배정을 바꾸지 않고 고정 전 검사에 추가한다. 충돌이나 사용할 묶음의 차이가 남으면 판본 고정을 보류한다. 아직 한 번도 사용하지 않고 이번 판본에서도 제외한 묶음의 배정 차이는 따로 표시한다. 이미 사용한 학습·시험 분할이 충돌하면 영향을 받은 평가를 따로 검토한다.
 4. 판본을 고정할 때 대조 자료를 다시 읽는다. 변경이 있다면 같은 파일을 다시 추가해 검토한다. **선택 해제**는 대조 목록에서만 뺀다. 대조를 해제해도 직접 옮긴 미리보기는 남으며 **자동 재배정**으로 다시 계산할 수 있다.
@@ -33,6 +33,40 @@ issues = graph.audit(assignment, locked=prior)
 첫 표에 B만, 두 번째 표에 C만 있어도 두 행이 같은 과거 묶음 A+B를 가리키면 함께 대조한다. B는 학습, C는 시험에 쓰였는데 현재 C만 있다면 이전 두 배정이 충돌한다. 한 행에서 나온 여러 출처와 이를 잇는 다른 행을 따라 검사한다. 다른 표에서 D도 A와 함께 쓰였더라도 B와 A의 관계를 먼저 남기므로, A+B를 가리키는 C의 출처가 사라지지 않는다. 사건표 반입 후 같은 묶음을 구성할 때도 이 관계를 확인한다. 학습이라는 배정만 같은 무관한 행을 함께 묶지는 않는다.
 
 대조 목록은 데이터셋 창을 닫을 때까지 유지한다. 고정한 판본에는 이 프로젝트에서 실제로 입력으로 선택한 묶음의 배정이 남는다. 외부 프로젝트의 권리·승인·파일 경로는 저장하지 않는다. 이전에 선택한 외부 자료를 다음 작업에도 적용하려면 다시 추가한다. 한 표에서 관계가 빠지거나 묶음 지문만 남고 그 구성원을 확인할 기록이 없으면 찾을 수 없다. 이미지와 정답의 일치는 해당 원 프로젝트의 **연구용 파일 검증**에서 별도로 대조한다.
+
+### 누적 분할 대조표
+
+기준 프로젝트에서 `release footprint VERSION --out NEW.vrref`를 실행하면 선택한 판본의 누적 배정(`exposure`)을 저장한다. [연속 입력](STREAM.md)에 쓴 미작업 원본과 같은 묶음의 참조 영상·파생본도 포함한다. 앞선 판본에서 분할이 고정된 뒤 보관한 영상도 남는다. 한 번도 고정되지 않은 영상의 임시 배정이나 판본 이후의 수정은 넣지 않는다. 최신 이력이 필요하면 최신 판본으로 다시 만든다.
+
+다음은 `research-app`에서 실행하는 모의 실습이다. 기준 프로젝트에서 주석 없이 시험용으로 고정한 30장짜리 영상을 다른 이름으로 새 프로젝트에 가져온다. 예제의 사용권과 출처는 이 모의 영상에만 적용한다.
+
+```sh
+mkdir -p ../artifacts
+work=$(mktemp -d ../artifacts/footprint-XXXXXXXX)
+p="$work/기준.vrstudio"
+q="$work/다음.vrstudio"
+./scripts/vr -p "$p" study demo --apply
+./scripts/vr -p "$p" video list --unworked
+./scripts/vr -p "$p" --json release footprint '모의 연속 01' --out "$work/기준.vrref"
+./scripts/vr -p "$p" video copy '모의 25 · 연속 관측' --out "$work/새이름.mov"
+./scripts/vr -p "$q" project create --name 대조 --apply
+./scripts/vr -p "$q" video import "$work/새이름.mov" --origin simulation --rights allowed --apply
+./scripts/vr -p "$q" --json dataset plan --task stream --reference "$work/기준.vrref" --out "$work/확인.json"
+./scripts/vr -p "$q" --json dataset check "$work/확인.json"
+```
+
+마지막 두 명령은 각각 종료값 5와 `plan_blocked`를 반환한다. `error.details.evidence.items`에서 `same_file`의 로컬 영상과 `record`의 원본을 대조한다. 이번에는 `assignment_diff` 한 건이다. 현재 `train`, 기존 `test`이며, `event_sha256`은 비어 있다. 두 영상이 같은 파일이므로 다음과 같이 미고정 묶음을 시험에 맞출 수 있다.
+
+```sh
+./scripts/vr -p "$q" dataset plan --from-plan "$work/확인.json" --align --out "$work/맞춤.json"
+./scripts/vr -p "$q" --json dataset check "$work/맞춤.json" --include-matches
+./scripts/vr -p "$q" dataset freeze "$work/맞춤.json" --name 대조완료 --apply
+```
+
+- **근거 확인**. `record`에는 해당 판본 ID, 영상 ID와 파일 SHA-256, 분할, 현재 묶음 및 이전·반입 출처 묶음이 있다. `row`는 묶음 지문과 영상 ID 순으로 센 1 기준 영상 순번이다. 같은 파일의 여러 스트림은 함께 대조한다. 간접 연결까지 표시하므로 일치한 행 수와 독립 묶음 수를 구분한다.
+- **이름 확인**. `event_sha256`과 `recording_sha256`은 각 영상에 등록한 사건 ID와 조사 원장의 촬영 묶음 ID를 각각 앞뒤 공백 제거, NFC 정규화, `casefold()` 후 UTF-8로 인코딩한 SHA-256 목록이다. 변경 전 값도 포함한다. 일반 세션명과 배경명은 프로젝트 간 연결에 쓰지 않는다. 같은 ID를 다른 촬영에 재사용했을 수 있다. **배정을 맞추기 전에** 양쪽 원장에서 같은 촬영·사건인지 확인한다. 연결만으로 실제 사건과 모의 장면의 정답을 공유하거나 학습·평가 수행 여부를 판정할 수 없다.
+- **비공개 보관**. 대조표에는 원본 이름, 개인 경로, 시각, 주석 본문과 정답을 넣지 않는다. 짧은 ID는 지문으로도 추측할 수 있다. 대조표, 원래 경로가 남는 CLI 응답과 계획은 비공개로 관리한다. `release footprint`의 `snapshot_sha256`은 고정 판본 지문, `sha256`은 대조표 파일 지문이다. 두 값을 별도로 보관하고 [계획의 대조 목록](CLI_DATASET.md#다른-프로젝트의-과거-노출-대조)과 확인한다. 외부 파일을 처음 신뢰하기 전에 출처를 확인한다. 내부 지문만으로 작성자를 인증할 수 없다.
+- [분할 대조표 형식](../src/visualreflex/footprint.py)은 `visualreflex.footprint/1`이며 UTF-8 JSON 파일 하나를 64 MiB까지 지원한다. 생성할 때 판본 연결과 누적 배정을 검사한다. 원본 영상 검증은 `project verify`, 최신 사용 자격은 `release check VERSION`에서 별도로 확인한다.
 
 ## 배정과 한계
 

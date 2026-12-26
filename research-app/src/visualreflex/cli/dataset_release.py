@@ -4,6 +4,7 @@ from contextlib import contextmanager
 from pathlib import Path
 import zlib
 
+from .. import footprint
 from ..audit import verify_project
 from ..dataset import digest
 from ..exchange import compare_releases, export_research, verify_research
@@ -151,6 +152,17 @@ def _archive(ctx, args):
     return dict(id=key, out=out, private=True, warnings=["사용권 보류·참조·미작업 자료와 이력을 포함하는 로컬 보관본입니다."])
 
 
+def _footprint(ctx, args):
+    key = ctx.version(args.version)
+    out = ctx.output(args.out)
+    if out.suffix.lower() != ".vrref":
+        raise ValueError("새 분할 대조표 파일 이름에 .vrref 확장자를 사용하세요.")
+    with verification("release_invalid", PROJECT_HINT):
+        result = footprint.save(ctx.project, key, out, ctx.progress)
+    return dict(result, warnings=["촬영·사건 ID와 파일의 지문도 민감한 정보입니다. 비공개로 보관하세요.",
+                                  "해당 판본까지 고정한 분할입니다. 실제 사용 여부와 촬영 ID의 의미는 별도로 확인하세요."])
+
+
 def _restore(ctx, args):
     with verification("archive_invalid", "manifest.json과 영상 전체가 들어 있는 원래 보관본을 대조하세요."):
         ctx.project = restore_bundle(Path(args.folder), ctx.root, ctx.progress)
@@ -168,6 +180,11 @@ def register(add):
     p.add_argument("--sha256", metavar="HASH", help="--against에 사용할 원래 응답의 manifest_sha256")
     p.add_argument("--allow-additions", action="store_true", help="--against에서 새 영상·라벨·판본 ID만 허용")
     pagination(add("release list", "고정 판본과 지문 조회. 최근 순", _list))
+    p = add("release footprint", "미작업·참조 영상을 포함한 누적 분할 대조표 저장", _footprint, mode="file",
+            description="선택한 판본까지 노출된 묶음만 기록합니다. 다른 프로젝트의 dataset plan --reference에 "
+                        "사용하세요. 지문이 포함된 비공개 파일입니다.")
+    p.add_argument("version", help="고정 판본 ID 또는 이름")
+    p.add_argument("--out", required=True, metavar="NEW.vrref", help="비공개 대조표를 저장할 새 파일")
     for verb, text, handler in (("show", "고정한 조건·구성과 현재 출력 보류 사유 조회", _show),
                                 ("check", "현재 사용권·승인·근거와 누적 분할 검사", _check),
                                 ("verify", "판본과 연구용 파일을 대조하고 현재 출력 자격 재검사", _check),

@@ -9,6 +9,7 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from . import footprint, study_log
 from .audit import identifier, require
 from .dataset import Plan, SPLIT_NAMES, _historical_groups, latest_release
 from .labels import identity
@@ -26,6 +27,8 @@ class ReferenceTable:
     labels: int
     associations: tuple[tuple[str, tuple[Anchor, ...]], ...]
     records: tuple[dict, ...] = ()
+    release: str | None = None
+    snapshot_sha256: str | None = None
 
 
 def _record(item):
@@ -42,6 +45,30 @@ def _record(item):
     return item["split"], tuple(anchors)
 
 
+def _footprint(path, files, keep_records, progress):
+    body, sha = footprint.read(path)
+    associations, records = [], []
+    groups = body["groups"]
+    for i, (key, group) in enumerate(groups.items()):
+        progress("기존 분할 읽기", i, len(groups))
+        split, aliases = group["split"], group["source_groups"]
+        for index, (asset, row) in enumerate(group["assets"].items()):
+            anchors = [("묶음", key), ("영상", asset), ("파일", row["sha256"])]
+            anchors.extend(("사건 지문", token) for token in row["event_sha256"])
+            anchors.extend(("촬영 묶음 지문", token) for token in row["recording_sha256"])
+            # The aliases apply to the entire group. Expand them only once.
+            if index == 0:
+                anchors.extend(("묶음", alias) for alias in aliases)
+            associations.append((split, tuple(anchors)))
+            if keep_records:
+                records.append(dict(row, asset=asset, group=key, source_groups=aliases, split=split,
+                                    release=body["release"]))
+    progress("기존 분할 읽기", len(groups), len(groups))
+    check_files(files)
+    return ReferenceTable(path, files, sha, 0, tuple(associations), tuple(records),
+                          body["release"], body["snapshot_sha256"])
+
+
 def read_reference(path: Path, progress=quiet, *, keep_records=False) -> ReferenceTable:
     """Read only event/split metadata. No frame, video or model access."""
     from .exchange import FORMAT, read_events
@@ -55,6 +82,8 @@ def read_reference(path: Path, progress=quiet, *, keep_records=False) -> Referen
         files[file] = file_identity(file)
 
     remember(path)
+    if path.suffix.lower() == ".vrref":
+        return _footprint(path, files, keep_records, progress)
     descriptor = None
     table = path
     if path.name == "dataset.json":
@@ -127,7 +156,7 @@ class Comparison:
         return updated
 
 
-def _local_keys(db, preview, wanted, history):
+def _local_keys(db, preview, wanted, history, *, hashed):
     for asset, group in preview.graph.groups.items():
         sha = preview.assets[asset]["sha256"]
         yield asset, ("영상", asset)
@@ -142,6 +171,11 @@ def _local_keys(db, preview, wanted, history):
             FROM revisions r JOIN annotations a ON a.id=r.annotation"""):
         yield asset, ("주석", key)
         yield asset, ("사건", identity(event))
+        if hashed:
+            yield asset, ("사건 지문", footprint.name_hash(event))
+    if hashed:
+        for asset, token in footprint.recordings(study_log.load(db)):
+            yield asset, ("촬영 묶음 지문", token)
 
 
 def _linked_claims(db, preview, tables, history):
@@ -154,6 +188,7 @@ def _linked_claims(db, preview, tables, history):
         edges[b].add(a)
 
     citations = []
+    hashed = any(table.release for table in tables)
     for table in tables:
         by_group = defaultdict(set)
         aliases = defaultdict(set)
@@ -161,15 +196,24 @@ def _linked_claims(db, preview, tables, history):
             claims[row[0]].add(split)
             for key in row[1:]:
                 join(row[0], key)
+                if hashed and key[0] == "사건":
+                    # A legacy event row can bridge to a footprint without any local label.
+                    join(row[0], ("사건 지문", footprint.name_hash(key[1])))
             files = {v for kind, v in row if kind == "파일"}
             keys = {v for kind, v in row if kind == "묶음"}
-            citations.append((files, keys))
+            if table.release:
+                # A footprint cites a whole group, whereas each legacy event
+                # row independently cites the origins of a partial selection.
+                for sha in files:
+                    join(row[0], ("묶음", group_id([sha])))
+            else:
+                citations.append((files, keys))
             by_group[row[0]].update(files)
             aliases[row[0]].update(keys)
-        citations.extend((files, aliases[key]) for key, files in by_group.items() if len(files) > 1)
+        citations.extend((files, aliases[key]) for key, files in by_group.items() if table.release or len(files) > 1)
     wanted = {key for kind, key in edges if kind == "묶음"}
     local_files = defaultdict(set)
-    for a, key in _local_keys(db, preview, wanted, history):
+    for a, key in _local_keys(db, preview, wanted, history, hashed=hashed):
         require(a in preview.assets, "자료가 변경됐습니다. 분할을 다시 계산하세요.")
         group = preview.graph.groups[a]
         if key[0] == "파일":
@@ -255,7 +299,8 @@ def compare(db, preview: Plan, tables, history) -> Comparison:
                     links[key] = link
         if len(splits) > 1:
             events = sorted(v for kind, v in part if kind == "사건")
-            conflicts.append(f"연결된 묶음의 대조 자료 간 충돌  ·  {names(splits)}  ·  " + ", ".join(events[:4]))
+            proof = events or sorted(describe(k) for k in part if k[0] in ("묶음", "사건 지문", "촬영 묶음 지문"))
+            conflicts.append(f"연결된 묶음의 대조 자료 간 충돌  ·  {names(splits)}  ·  " + ", ".join(proof[:4]))
         for key in part:
             if key[0] == "현재":
                 group = key[1]
@@ -281,6 +326,8 @@ def compare(db, preview: Plan, tables, history) -> Comparison:
         proof = ", ".join(map(describe, sources[:4]))
         if len(sources) > 4:
             proof += f" 외 {len(sources)-4}건"
+        if any(kind in ("사건 지문", "촬영 묶음 지문") for kind, _ in sources):
+            proof += "  ·  두 프로젝트의 사건·촬영 ID가 같은 대상을 뜻하는지 확인하세요."
         details.append(f"{label}  ·  현재 {SPLIT_NAMES[current]} / 기존 {names(splits)}\n{proof}")
     return Comparison(tuple(details), tuple(conflicts), changes, len(matches), len(changes.keys() - used), links=links)
 

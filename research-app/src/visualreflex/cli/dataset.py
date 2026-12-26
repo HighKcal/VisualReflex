@@ -23,10 +23,13 @@ REPLAN = "원본과 검수 이력, 기존 분할을 확인하고 dataset plan으
 
 def _read_references(ctx, paths, *, keep_records=False):
     tables, records = [], []
-    with verification("reference_invalid", "기존 연구용 dataset.json과 events.jsonl 또는 사건표 원본을 확인하세요."):
+    with verification("reference_invalid", "분할 대조표 .vrref, dataset.json과 events.jsonl 또는 사건표 원본을 확인하세요."):
         for path in paths:
             table = read_reference(path, ctx.progress, keep_records=keep_records)
             record = dict(path=str(table.path), sha256=table.sha256, labels=table.labels)
+            if table.release:
+                record.update(release=table.release, snapshot_sha256=table.snapshot_sha256,
+                              exposed_assets=len(table.associations))
             if table.path.name == "dataset.json":
                 record["descriptor_sha256"] = file_hash(table.path, ctx.progress)
                 check_files(table.files)
@@ -199,7 +202,7 @@ def _evidence(preview, tables, report, args):
         items.append(dict(reference=index, row=row, record=record, reason=link.reason, same_file=same,
                           local_groups=link.local, reference_splits=link.splits))
     return dict(result, items=items, include_matches=args.include_matches,
-                scope="reference는 references의 0 기준 번호, row는 사건표의 1 기준 자료 순번입니다. "
+                scope="reference는 references의 0 기준 번호, row는 사건표의 행 또는 .vrref 영상의 1 기준 순번입니다. "
                       "연결은 간접 관계도 포함합니다. 대조 기록만으로 실제 학습·시험 수행을 입증할 수 없습니다.")
 
 
@@ -316,7 +319,7 @@ def register(add):
                       ("simulations", "모의 자료 포함"), ("derivatives", "파생 영상 포함"),
                       ("composites", "물체 합성과 후손 포함")):
         p.add_argument("--" + key, action=BooleanOptionalAction, help=text)
-    p.add_argument("--reference", action="append", help="기존 dataset.json 또는 사건표 CSV·JSONL. 반복 가능")
+    p.add_argument("--reference", action="append", help="release footprint의 .vrref, dataset.json 또는 사건표 CSV·JSONL. 반복 가능")
     assignment = p.add_mutually_exclusive_group()
     assignment.add_argument("--align", action="store_true", help="기존 분할에 맞춰 미고정 묶음 이동")
     assignment.add_argument("--move", action="append", metavar="VIDEO=SPLIT", help="영상과 연결된 묶음 전체 이동. 반복 가능")

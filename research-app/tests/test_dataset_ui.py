@@ -45,6 +45,32 @@ class DatasetStudioTests(StudioCase, Workspace):
 
         self.open_catalog(check)
 
+    def test_external_footprint_counts_unmarked_exposed_assets(self):
+        from visualreflex.footprint import save
+
+        self.original(0)
+        key = freeze(self.p, "연속", plan(self.p, Policy(task="stream")))
+        ref = self.root / "previous.vrref"
+        save(self.p, key, ref)
+        self.w.set_project(self.p)
+        self.ready()
+
+        def attach(r):
+            with patch.object(QFileDialog, "getOpenFileNames", return_value=([str(ref)], "")) as dialog:
+                r.add.click()
+            self.assertIn("*.vrref", dialog.call_args.args[-1])
+            self.assertEqual(r.report.matched, 1)
+            self.assertIn("노출 영상 1편", r.listing.item(0).text())
+            self.assertFalse(r.report.blocked)
+            r.keep.click()
+
+        def compare(d):
+            d.tabs.setCurrentWidget(d.splits)
+            self.modal(d.splits.cross.click, ReferenceDialog, attach)
+            self.assertEqual(d.references[0].release, key)
+
+        self.open_catalog(compare)
+
     def test_keep_external_assignment_until_freeze_and_remove_explicitly(self):
         from visualreflex.exchange import event_rows, write_events
         a = self.original(0)

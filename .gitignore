@@ -17,6 +17,7 @@ artifacts/
 *.vrbackup/
 *.vrstream/
 *.vrquarantine/
+*.[vV][rR][rR][eE][fF]
 *.sqlite*
 *.db
 *.db-wal

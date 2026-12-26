@@ -18,7 +18,7 @@ INTERNAL = {
     "edit show", "edit reproduce", "label options", "label list", "label events", "label audit",
     "label show", "label history", "label trace", "label submit", "label return", "label refresh",
     "duplicates list", "duplicates compare", "duplicates decide", "release list", "release show",
-    "release check", "release export", "release archive", "release compare",
+    "release check", "release export", "release archive", "release compare", "release footprint",
     "stream export", "study cases", "study history",
 }
 EXTERNAL = {
