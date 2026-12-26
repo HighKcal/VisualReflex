@@ -110,6 +110,37 @@ class BackupTests(Workspace):
         with self.assertRaises(KeyboardInterrupt):
             p.import_video(path)
         self.assertEqual(verify_project(self.p)["assets"], 1)
+        asset = self.p.assets()[0]["id"]
+        self.p.update(asset, archived=1)
+        self.p.path(asset).unlink()
+        with self.assertRaises(KeyboardInterrupt):
+            p.import_video(path)
+        self.assertFalse(self.p.asset(asset)["archived"])
+        self.assertEqual(verify_project(self.p)["assets"], 1)
+
+    def test_damaged_identifier_never_creates_an_unrestorable_backup(self):
+        with self.p.db(True) as db:
+            db.execute("UPDATE settings SET value='bad' WHERE key='id'")
+        with self.assertRaisesRegex(ValueError, "식별자"):
+            Project(self.p.root)
+        with self.assertRaisesRegex(ValueError, "식별자"):
+            backup.backup(self.p, self.root / "bad")
+        self.assertFalse((self.root / "bad").exists())
+
+    def test_public_output_does_not_accept_private_backup_or_restore(self):
+        self.original(2)
+        good = self.root / "archive"
+        backup.backup(self.p, good)
+        for marker in ["dataset.json", "frames.json", "manifest.json"]:
+            root = self.root / marker.split(".")[0]
+            root.mkdir()
+            (root / marker).touch()
+            dest = root / "private"
+            with self.assertRaises(ValueError):
+                backup.backup(self.p, dest)
+            with self.assertRaises(ValueError):
+                backup.restore(good, dest)
+            self.assertFalse(dest.exists())
 
     def test_external_source_changed_after_copy_before_registration(self):
         path = self.root / "input.mov"

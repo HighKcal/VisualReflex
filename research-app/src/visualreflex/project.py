@@ -132,9 +132,21 @@ def _unlink_owned(path, identity):
         path.unlink(missing_ok=True)
 
 
+def managed_output(folder: Path) -> bool:
+    return any((folder / name).is_file() for name in (CATALOG, "dataset.json", "manifest.json", "frames.json"))
+
+
+def separate_output(path: Path):
+    """Keep private projects and generated files out of existing publications."""
+    for parent in path.resolve().parents:
+        if managed_output(parent):
+            raise ValueError(f"기존 프로젝트나 출력 자료 폴더 밖에 별도로 저장하세요. {parent}")
+
+
 @contextmanager
 def new_output(path: Path, *, encoding="utf-8"):
     """Write exclusively. Never remove a different file installed during a job."""
+    separate_output(path)
     handle = path.open("xb") if encoding is None else path.open("x", encoding=encoding, newline="")
     identity = os.fstat(handle.fileno())
     try:
@@ -168,6 +180,7 @@ def new_folder(target: Path):
     target = Path(target).expanduser().absolute()
     if target.exists() or target.is_symlink():
         raise FileExistsError("기존 경로는 덮어쓰지 않습니다. 새 폴더 이름을 지정하세요.")
+    separate_output(target)
     stage = Path(tempfile.mkdtemp(dir=target.parent, prefix=".vrstage-"))
     parent_id = stage.lstat()
     output = stage / "ready"
@@ -257,6 +270,7 @@ class Project:
     def create(cls, root: Path, name: str | None = None):
         root = Path(root).expanduser().resolve()
         name = title(name or root.stem)
+        separate_output(root)
         root.mkdir(parents=True, exist_ok=True)
         if any(root.iterdir()):
             raise FileExistsError("빈 폴더에 프로젝트를 만드세요. 기존 프로젝트는 열기를 선택하세요.")
@@ -290,6 +304,8 @@ class Project:
             if settings.get("schema") != str(version):
                 raise ValueError("프로젝트 판본 정보가 일치하지 않습니다.")
             self.id = settings["id"]
+            if not re.fullmatch(r"[0-9a-f]{32}", self.id):
+                raise ValueError("프로젝트 고유 식별자가 잘못되었습니다.")
             self.name = settings["name"]
         if not read_only:
             for folder in ("media", ".work"):
@@ -540,7 +556,8 @@ class Project:
                         previous = json.loads(row["meta"])
                         if any(previous[k] != index.meta[k] for k in ("width", "height", "sar", "turns", "mirror")):
                             raise ValueError("같은 파일의 기존 표시 좌표가 다릅니다. 새 프로젝트에서 비교하세요.")
-                        dest = self.location(row["id"], row["suffix"])
+                        asset = row["id"]
+                        dest = self.location(asset, row["suffix"])
                         present = dest.exists()
                         if present and file_hash(dest, progress) != checksum:
                             raise FileExistsError("기존 보관본의 지문이 다릅니다. 별도 보관 후 다시 연결하세요.")

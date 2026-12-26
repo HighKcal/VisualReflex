@@ -170,25 +170,37 @@ class Viewer(QWidget):
         self.worker.stop()
 
     def set_project(self, project: Project):
+        cards = self._cards(project)
+        key = last_selection(project)
         self._remember()
         self.project, self.asset = project, None
         self.search.clear()
-        self.refresh()
-        self.left_list.select_key(last_selection(project))
+        self._show_cards(cards)
+        self.left_list.select_key(key)
         selected = self.left_list.currentItem() or self.left_list.item(0)
         self.select(selected.data(USER) if selected else None)
 
     def refresh(self):
+        self._show_cards(self._cards(self.project) if self.project else [])
+
+    @staticmethod
+    def _cards(project):
+        # Validate paths before releasing the previous session or clearing its view.
+        cards = []
+        for asset in project.cards():
+            key = asset["id"]
+            tag = "원본" if asset["kind"] == "original" else "파생"
+            jpg = asset["jpeg"]
+            if not project.location(key, asset["suffix"]).is_file():
+                tag, jpg = "누락", None
+            search = " ".join(asset[k] for k in ("name", "tags", "session", "notes"))
+            cards.append((key, asset["name"], f"{tag}  {asset['frames']:,} F", jpg, search))
+        return cards
+
+    def _show_cards(self, cards):
         self.left_list.clear()
-        if self.project:
-            for asset in self.project.cards():
-                key = asset["id"]
-                tag = "원본" if asset["kind"] == "original" else "파생"
-                jpg = asset["jpeg"]
-                if not self.project.location(key, asset["suffix"]).is_file():
-                    tag, jpg = "누락", None
-                item = self.left_list.add_card(key, asset["name"], f"{tag}  {asset['frames']:,} F", jpg)
-                item.setData(USER + 2, " ".join(asset[k] for k in ("name", "tags", "session", "notes")))
+        for key, name, detail, jpg, search in cards:
+            self.left_list.add_card(key, name, detail, jpg).setData(USER + 2, search)
         self.left_list.select_key(self.asset)
         self._filter()
 

@@ -201,6 +201,23 @@ class StudioCase(unittest.TestCase):
 
 
 class StudioTests(StudioCase):
+    def test_project_switch_rejected_on_link_keeps_previous_frame_and_session(self):
+        from visualreflex.project import Project, ProjectBusy, writer_lock
+        a = self.import_clips(self.clip())
+        rgb = self.v.rgb
+        broken = Project.create(self.root / "invalid")
+        bad = broken.path(broken.import_video(self.clip(2)))
+        bad.unlink()
+        bad.symlink_to(self.p.path(a))
+        self.w.open_project(broken.root)
+        self.assertIn("심볼릭", self.errors.pop())
+        self.assertIs(self.w.project, self.p)
+        self.assertIs(self.v.project, self.p)
+        self.assertIs(self.v.rgb, rgb)
+        self.assertEqual(self.v.asset, a)
+        with writer_lock(broken.root), self.assertRaises(ProjectBusy), writer_lock(self.p.root):
+            self.fail()
+
     def test_project_session_serializes_windows_and_cli_writes_but_allows_queries(self):
         def cli(*args, code=0):
             r = subprocess.run([VR, "--json", "-p", self.p.root, *args],

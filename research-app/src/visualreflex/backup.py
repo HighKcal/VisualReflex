@@ -1,6 +1,7 @@
 """Private whole-project checkpoints. These keep drafts and the full release chain."""
 from __future__ import annotations
 
+from collections import Counter
 from contextlib import closing
 from hashlib import sha256
 import os
@@ -183,7 +184,7 @@ def rescue(source: Path, target: Path, progress=quiet):
 def remnants(project: Project, progress=quiet):
     """Only suggest studio-named, unregistered files. Never follow symlinks."""
     registered = {r["id"] + r["suffix"] for r in project.rows("SELECT id,suffix FROM assets")}
-    items, other = [], []
+    items, other, candidates = [], [], []
     for name, pattern in (("media", _MEDIA), (".work", r"tmp[a-z0-9_]{8}\.[a-z0-9]{1,12}")):
         directory = project.root / name
         require(not directory.is_symlink(), "관리 폴더에 링크가 있습니다.")
@@ -194,9 +195,16 @@ def remnants(project: Project, progress=quiet):
             if not re.fullmatch(pattern, p.name) or not stat.S_ISREG(p.lstat().st_mode):
                 other.append(relative)
                 continue
-            stamp = file_identity(p)
-            items.append(dict(path=relative, stamp=stamp, sha256=file_hash(p, progress)))
-            check_files({p: stamp})
+            candidates.append((p, relative, file_identity(p)))
+    # A kill *after* COMMIT can leave a second name for a registered video.
+    # Move linked names only when every name belongs to the unregistered set.
+    links = Counter(stamp[:2] for _, _, stamp in candidates)
+    for p, relative, stamp in candidates:
+        if p.lstat().st_nlink != links[stamp[:2]]:
+            other.append(relative)
+            continue
+        items.append(dict(path=relative, stamp=stamp, sha256=file_hash(p, progress)))
+        check_files({p: stamp})
     body = dict(project=project.id, items=items, manual=other)
     return dict(body, bytes=sum(x["stamp"][2] for x in items),
                 confirmation=sha256(dumps(body).encode()).hexdigest())

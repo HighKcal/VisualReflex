@@ -48,6 +48,8 @@ with writer_lock(Path(path)):
         stop()
     elif phase == '프로젝트에 복사':
         p.import_video(p.path(asset), progress)
+    elif phase == 'after-commit':
+        render(Project(Path(path), after_commit=lambda _: stop()), asset, "확정된 영상", Recipe(0, 12))
     else:
         render(p, asset, "중단", Recipe(0, 12), progress)
 """
@@ -80,6 +82,15 @@ class RecoveryTests(CliCase):
                 self.assertEqual(self.cli("project", "verify")["result"]["assets"], 1)
         self.cli("edit", "render", a, "--start", 0, "--stop", 12, "--brightness", "5", "--apply")
         self.assertEqual(verify_project(self.p)["assets"], 2)
+
+    def test_kill_after_commit_never_offers_a_second_link_to_a_registered_video(self):
+        self.interrupt("after-commit", self.original(2))
+        self.assertEqual(verify_project(self.p)["assets"], 2)
+        preview = self.cli("project", "remnants")["result"]
+        self.assertEqual(preview["items"], [])
+        self.assertEqual(len(preview["manual"]), 1)
+        link = self.p.root / preview["manual"][0]
+        self.assertTrue(any(link.samefile(self.p.path(r["id"])) for r in self.p.assets()))
 
     def raw_files(self):
         return {p.relative_to(self.p.root): file_hash(p) for p in self.p.root.rglob("*") if p.is_file()}
