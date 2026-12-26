@@ -106,6 +106,7 @@ class History(QScrollArea):
         self.instructions = label("", "muted")
         self.instructions.setWordWrap(True)
         self.actions = {}
+        self._reviewable = False
         for key, text in (("submitted", "검수 제출"), ("approved", "승인"), ("returned", "수정 요청"),
                           ("withdrawn", "철회"), ("refresh", "다시 제안받기")):
             self.actions[key] = button(text, lambda _=False, state=key: self.action.emit(state),
@@ -192,9 +193,15 @@ class History(QScrollArea):
         else:
             note = "제출 전 근거와 가림, 접촉 범위를 확인하세요. 수정하면 작성 중으로 저장됩니다."
         self.instructions.setText(note)
+        self._reviewable = bool(available and not dirty and not stale)
         visible = {"submitted": state in ("draft", "proposed"),
                    "approved": state == "submitted", "returned": state == "submitted",
                    "withdrawn": active, "refresh": active and bool(r.parent)}
         for key, b in self.actions.items():
             b.setVisible(visible[key])
             b.setEnabled(bool(available and not dirty and (not stale or key in ("withdrawn", "refresh"))))
+
+    def frame_ready(self, ready):
+        for key in ("submitted", "approved"):
+            self.actions[key].setEnabled(ready and self._reviewable)
+            self.actions[key].setToolTip("" if ready else "정지한 영상에서 장이 표시된 뒤 검수하세요.")

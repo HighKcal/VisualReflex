@@ -10,7 +10,7 @@ description: VisualReflex의 사건·충돌 위험 라벨을 검색하고 초안
 ## 검토할 대상을 좁힌다
 
 - `project status`로 전체를 파악한다. `label events`는 사건, `label list`는 영상·물체·보호 대상별 주석, `video list --unworked`는 활성 주석이 없는 영상이다. 같은 사건의 파생본을 독립 사건으로 세지 않는다. `--limit`과 `next_offset`으로 이어 본다.
-- `--filter pending`은 검수 필요, `stale`은 상위 기록·근거 변경, `unknown`은 접촉 또는 위험 판단 불가다. 미작업, 철회, 판단 불가, 전 구간 확인 후의 비위험 판정을 분리한다. `approved` 표시만으로 현재 유효성이나 독립 판독을 단정하지 않는다.
+- `--filter pending`은 검수 필요, `stale`은 상위 기록·근거 변경, `unknown`은 접촉 또는 위험 판단 불가다. 미작업, 철회, 판단 불가, 전 구간 확인 후의 비위험 판정을 분리한다. `approved` 표시만으로 현재 유효성이나 독립 판독을 단정하지 않는다. 파일 누락·지문 불일치는 `project verify`로 범위를 조사하고 원본 복구 전에는 검수 근거가 충분하다고 보고하지 않는다.
 - `label audit`에서 제출 근거 부족, 상충, 화면 운동 검토 후보를 찾는다. `label show LABEL`, `label history LABEL`, `label trace LABEL --kind box`로 판본, 판정 기준, 개입, 대상, 좌표 공백을 대조한다. 진입 방향과 화면 운동, 크기 변화와 실제 접근은 서로 다른 관측이다. 후보를 오류로 확정하지 않는다.
 
 ## 근거를 직접 검토한다

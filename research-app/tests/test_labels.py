@@ -3,14 +3,15 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from support import movie
 from visualreflex.edit import Motion, Recipe
 from visualreflex.effects import Look
 from visualreflex.labels import LabelBook, Label, Observation, validate_label
+from visualreflex.media import Cancelled
 from visualreflex.motion import Box
-from visualreflex.project import Project, dumps
+from visualreflex.project import IntegrityError, Project, dumps
 from visualreflex.render import render
 
 
@@ -107,6 +108,67 @@ class LabelTests(unittest.TestCase):
         self.assertFalse(self.book.get(r.id).stale)
         p.update(b, origin="simulation")
         self.assertTrue(self.book.get(r.id).stale)
+
+    def test_review_verifies_current_and_reference_bytes_but_can_return_or_withdraw(self):
+        p = self.project
+        ref = self.asset(1, role="reference")
+        for asset in (self.a, ref):
+            p.update(asset, origin="recording")
+        label = replace(self.label, evidence="reference", reference=ref)
+        r = self.book.save(self.a, label, "작성")
+        for state in ("submitted", "approved"):
+            for key in (self.a, ref):
+                path = p.path(key)
+                data = path.read_bytes()
+                path.write_bytes(bytes([data[0] ^ 1]) + data[1:])
+                with self.assertRaisesRegex(IntegrityError, "지문"):
+                    self.book.transition(r.id, r.rev, state, "검수", "원본 대조")
+                self.assertEqual(self.book.get(r.id), r)
+                path.write_bytes(data)
+            if state == "submitted":
+                r = self.book.transition(r.id, r.rev, state, "작성")
+        p.path(ref).rename(self.root / "offline.mov")
+        with self.assertRaises(FileNotFoundError):
+            self.book.transition(r.id, r.rev, "approved", "검수")
+        r = self.book.transition(r.id, r.rev, "returned", "검수", "근거 누락")
+        r = self.book.transition(r.id, r.rev, "withdrawn", "작성", "자료 재수집")
+        self.assertEqual(r.rev, 4)
+
+    def test_review_protects_nested_source_and_plate_without_requiring_unrelated_media(self):
+        p = self.project
+        plate = self.asset(1)
+        motion = Motion("remove", {0: Box(11, 34, 18, 18), 23: Box(34, 34, 18, 18)}, {}, (plate, 0))
+        edited = render(p, self.a, "제거", Recipe(0, 24, motion=motion))
+        child = render(p, edited, "후손", Recipe(0, 12))
+        r = self.book.save(child, Label("E", "공", "판", 0, 10, basis="화면 관측"), "작성")
+        for key in (self.a, edited, plate):
+            path = p.path(key)
+            offline = path.rename(self.root / "missing.mov")
+            with self.assertRaises(FileNotFoundError):
+                self.book.transition(r.id, r.rev, "submitted", "작성")
+            offline.rename(path)
+        p.path(self.asset(2)).rename(self.root / "unrelated.mov")
+        self.assertEqual(self.approve(r).rev, 3)
+
+    def test_review_cancellation_and_late_media_change_roll_back_approval_and_proposals(self):
+        p = self.project
+        child = render(p, self.a, "편집", Recipe(0, 24))
+        r = self.book.save(self.a, self.label, "작성")
+        r = self.book.transition(r.id, r.rev, "submitted", "작성")
+        with self.assertRaises(Cancelled):
+            self.book.transition(r.id, r.rev, "approved", "검수", progress=Mock(side_effect=Cancelled()))
+        path = p.path(self.a)
+        verify = p.verify_file
+
+        def replace_after_read(*args, **kwargs):
+            verify(*args, **kwargs)
+            path.rename(self.root / "offline.mov")
+            return path
+
+        with patch.object(p, "verify_file", replace_after_read), self.assertRaisesRegex(ValueError, "사라졌"):
+            self.book.transition(r.id, r.rev, "approved", "검수")
+        self.assertEqual(self.book.get(r.id), r)
+        self.assertFalse(self.book.latest(child))
 
     def test_actor_history_returns_revisions_and_optimistic_conflict(self):
         book = self.book

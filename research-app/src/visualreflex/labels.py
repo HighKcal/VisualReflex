@@ -11,7 +11,7 @@ import json
 import unicodedata
 
 from .edit import Recipe
-from .media import EDIT_TAG
+from .media import EDIT_TAG, check_files, quiet
 from .project import Conflict, Project, dumps, now, uid, unpack
 
 STATES = {"draft": "작성 중", "proposed": "파생 제안", "submitted": "검수 대기",
@@ -237,21 +237,24 @@ class _Context:
             composite |= item["kind"] == "composite"
         return item, composite
 
+    def dependencies(self, asset):
+        """Include the viewed file and both branches of every edit."""
+        stack, visited = [asset], set()
+        while stack:
+            node = stack.pop()
+            if node in visited:
+                continue
+            visited.add(node)
+            if self.assets[node]["kind"] != "original":
+                stack.append(self.source[node])
+                if node in self.plates:
+                    stack.append(self.plates[node])
+        return visited
+
     def background_roots(self, asset):
         """Other original cameras used by plates, including nested composites."""
         if asset not in self._backgrounds:
-            stack, visited, roots = [asset], set(), set()
-            while stack:
-                node = stack.pop()
-                if node in visited:
-                    continue
-                visited.add(node)
-                if self.assets[node]["kind"] == "original":
-                    roots.add(node)
-                else:
-                    stack.append(self.source[node])
-                    if node in self.plates:
-                        stack.append(self.plates[node])
+            roots = {a for a in self.dependencies(asset) if self.assets[a]["kind"] == "original"}
             roots.discard(self.root(asset)[0]["id"])
             self._backgrounds[asset] = tuple(sorted(roots))
         return self._backgrounds[asset]
@@ -658,7 +661,7 @@ class LabelBook:
         return _record(db, ctx, annotation or uid(), asset, label, "draft", actor, reason,
                        old=old, parent=parent, warnings=warnings)
 
-    def transition(self, id, expected, state, actor, reason="") -> Revision:
+    def transition(self, id, expected, state, actor, reason="", *, progress=quiet) -> Revision:
         with self.project.db(True) as db:
             ctx = _Context(db)
             current = _current(db, ctx, annotation=id, reviewing=True)
@@ -681,6 +684,16 @@ class LabelBook:
                     AND state IN ('draft','proposed') ORDER BY rev DESC LIMIT 1""", (id,)).fetchone()
                 if any(identity(actor) == identity(value) for value in (old.actor, author[0])):
                     _text(reason, "자체 검수 사유", True)
+            stamps = {}
+            if state in {"submitted", "approved"}:
+                media = ctx.dependencies(old.asset)
+                revision = old
+                while revision:
+                    if revision.label.reference:
+                        media.add(revision.label.reference)
+                    revision = current.get(revision.parent)
+                for key in sorted(media):
+                    self.project.verify_file(key, progress, file_stamps=stamps)
             value = _record(db, ctx, id, old.asset, old.label, state, actor, reason,
                             old=old, parent=parent, warnings=old.warnings)
             if state == "approved":
@@ -689,6 +702,9 @@ class LabelBook:
                     derived = next((r for r in current.values() if r.asset == child and r.parent == id), None)
                     if not derived or derived.state == "proposed":
                         _proposal(db, ctx, value, child, old=derived)
+            if stamps:
+                progress("검수 근거 확인", len(stamps), len(stamps))
+                check_files(stamps)
             return value
 
     def refresh(self, id, expected, actor) -> Revision:

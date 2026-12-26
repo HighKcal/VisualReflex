@@ -21,7 +21,7 @@ from ..trace import Trace
 from .annotation_history import CHOICES, History
 from .annotation_track import TrackEditor
 from .controls import Filmstrip, FrameView
-from .jobs import FrameWorker, error
+from .jobs import FrameWorker, error, run_job
 from .guide import context_help
 from .theme import button, icon, label, pad, row, fit_window
 from .trace import TraceDialog
@@ -484,6 +484,7 @@ class AnnotationDialog(QDialog):
     def _availability(self):
         edit = self._writable()
         ready = self.rgb is not None and not self.playing
+        self.history.frame_ready(ready)
         a, b = self.a.value() - 1, self.b.value()
         self.play.setEnabled(self.playing or (ready and a < b))
         self.prev.setEnabled(self.cursor > 0)
@@ -685,6 +686,14 @@ class AnnotationDialog(QDialog):
         try:
             if state == "refresh":
                 result = self.book.refresh(r.id, r.rev, self.actor.text())
+            elif state in ("submitted", "approved"):
+                if self.rgb is None:
+                    return
+                actor, reason = self.actor.text(), self.reason.text()
+                result = run_job(self, "검수 근거 확인", lambda progress:
+                                 self.book.transition(r.id, r.rev, state, actor, reason, progress=progress))
+                if result is None:
+                    return
             else:
                 result = self.book.transition(r.id, r.rev, state, self.actor.text(), self.reason.text())
             self._load(result)

@@ -21,7 +21,7 @@ from visualreflex.motion import Box
 from visualreflex.project import Project
 from visualreflex.render import render
 from visualreflex.trace import Trace
-from visualreflex.ui import annotation, library, window
+from visualreflex.ui import annotation, jobs, library, window
 from visualreflex.ui.annotation_track import CoordinateDialog, between
 from visualreflex.ui.theme import apply_theme
 
@@ -52,6 +52,7 @@ class AnnotationTests(unittest.TestCase):
         self.book = LabelBook(self.p)
         self.errors = []
         self.enterContext(patch.object(annotation, "error", lambda _, e: self.errors.append(str(e))))
+        self.enterContext(patch.object(jobs, "error", lambda _, e: self.errors.append(str(e))))
         self.enterContext(patch.object(sys, "excepthook",
                                        lambda kind, exc, tb: self.errors.append(repr(exc))))
         self.addCleanup(self.assertEqual, self.errors, [])
@@ -262,6 +263,52 @@ class AnnotationTests(unittest.TestCase):
         self.assertIsNone(reopened.revision.label.reference)
         reopened.history.actions["submitted"].click()
         self.assertEqual(reopened.revision.state, "submitted")
+
+    def test_review_waits_for_decoded_frame_and_can_request_changes_while_offline(self):
+        draft = self.book.save(self.a, Label("E", "공", "판", 0, 9, basis="미확인"), "작성자")
+        d = self.dialog(key=draft.id)
+        d.tabs.setCurrentWidget(d.history)
+        actions = d.history.actions
+        d.actor.setText("작성자")
+        d.seek(2)
+        self.assertFalse(actions["submitted"].isEnabled())
+        d.transition("submitted")
+        self.assertEqual(self.book.get(draft.id), draft)
+        self.until(lambda: d.rgb is not None)
+        actions["submitted"].click()
+        self.assertEqual(d.revision.state, "submitted")
+        d.actor.setText("검수자")
+        self.p.path(self.a).rename(self.root / "offline.mov")
+        d.seek(3)
+        self.until(lambda: bool(self.errors))
+        self.errors.clear()
+        self.assertIsNone(d.rgb)
+        self.assertFalse(actions["approved"].isEnabled())
+        self.assertTrue(actions["returned"].isEnabled())
+        d.transition("approved")
+        self.assertEqual(self.book.get(draft.id).state, "submitted")
+        d.reason.setText("영상 누락")
+        actions["returned"].click()
+        self.assertEqual(self.book.get(draft.id).state, "returned")
+
+    def test_reference_disappearing_after_submission_blocks_approval_until_restored(self):
+        b = self.source(1)
+        self.p.update(b, role="reference", origin="recording")
+        self.p.update(self.a, origin="recording")
+        value = Label("E", "공", "판", 0, 9, risk="safe", outcome="clear", intervention="none",
+                      coverage="full", basis="모의", criterion="모의", evidence="reference", reference=b)
+        r = self.book.save(self.a, value, "작성")
+        r = self.book.transition(r.id, r.rev, "submitted", "작성")
+        d = self.dialog(key=r.id)
+        d.actor.setText("검수")
+        path = self.p.path(b)
+        offline = path.rename(self.root / "offline.mov")
+        d.history.actions["approved"].click()
+        self.assertIn("보관본 누락", self.errors.pop())
+        self.assertEqual(self.book.get(r.id), r)
+        offline.rename(path)
+        d.history.actions["approved"].click()
+        self.assertEqual(self.book.get(r.id).state, "approved")
 
     def test_review_return_edit_approve_withdraw_and_history(self):
         d = self.dialog()
