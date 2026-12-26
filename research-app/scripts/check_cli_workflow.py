@@ -1,8 +1,10 @@
-"""Cross-check the local CLI with real Studio widgets and isolated copies of the local examples."""
+"""Cross-check the CLI with Studio. Use --generated without any local footage or projects."""
+import argparse
 from datetime import datetime, timezone
 from hashlib import sha256
 import json
 import os
+from pathlib import Path
 from shutil import copytree
 import subprocess
 import sys
@@ -13,12 +15,13 @@ import numpy as np
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox
 
-from check import ROOT, archive_sources, snapshot, sources
+from check import ROOT, archive_sources, changed
 from check_motion_real import DIGEST, SOURCE, START, STOP, check
 from check_workflow_real import modal, spin, wait
 from read_samples import Samples
 from visualreflex.media import file_hash
 from visualreflex.project import Project
+from visualreflex.stream_reader import replay
 from visualreflex.ui.annotation import AnnotationDialog
 from visualreflex.ui.editor import Editor
 from visualreflex.ui.theme import apply_theme
@@ -191,13 +194,16 @@ def fingerprints(root):
     return {str(f.relative_to(root)): file_hash(f) for f in sorted(root.rglob("*")) if f.is_file()}
 
 
-def example(folder, name, expected):
-    original = ROOT / "artifacts/예제" / f"{name}.vrstudio"
+def example(folder, name, expected, *, generated=False):
     folder.mkdir()
-    p = folder / original.name
-    before = fingerprints(original)
-    copytree(original, p)
-    check(before and before == fingerprints(p), "실습용 사본")
+    p = folder / f"{name}.vrstudio"
+    if generated:
+        call(p, "project", "demo", "--apply")
+    else:
+        original = ROOT / "artifacts/예제" / p.name
+        before = fingerprints(original)
+        copytree(original, p)
+        check(before and before == fingerprints(p), "실습용 사본")
     old = call(p, "release", "list")["items"][0]["id"]
     call(p, "project", "verify")
     plan = folder / "plan.json"
@@ -233,11 +239,70 @@ def example(folder, name, expected):
     audit = verified["frame_audit"]
     check(not any(x["count"] for x in audit["cross_split"].values()), "예제 분할 간 중복")
     check({k: v["frames"] for k, v in audit["by_split"].items()} == counts, "분할별 소비 결과")
-    check(fingerprints(original) == before, "원래 실습 프로젝트 변경")
+    if not generated:
+        check(fingerprints(original) == before, "원래 실습 프로젝트 변경")
     return dict(parent=old, id=current, verified=verified, project=project, events=seen, read=counts)
 
 
+def generated_stream(folder):
+    """Start with a new simulation and exercise both public interfaces on a restored copy."""
+    folder.mkdir()
+    p = folder / "practice.vrstudio"
+    call(p, "study", "demo", "--apply")
+    version = call(p, "release", "list")["items"][0]["id"]
+    fitness = call(p, "dataset", "fitness", "--version", version, "--require", "replay", "--summary")
+    check(not fitness["questions"]["early"]["meets_checks"], "모의 판독 대기의 물리 평가 보류")
+    cases = call(p, "study", "cases", "--status", "pending")
+    check(cases["total"] == 15, "미판독 의뢰")
+    backup = call(p, "project", "backup", "--out", "all.vrbackup")
+    restored = folder / "restored.vrstudio"
+    call(restored, "project", "restore", "all.vrbackup", "--sha256", backup["manifest_sha256"], "--apply")
+    check(call(restored, "study", "cases", "--status", "pending") == cases, "복원 후 판독 원장")
+    out = folder / "ordered.vrstream"
+    pin = call(restored, "stream", "export", version, "--out", out)["manifest_sha256"]
+    result = call(restored, "stream", "verify", version, out, "--sha256", pin)
+    check(result["pinned"] and (result["streams"], result["frames"], result["labels"]) == (15, 524, 12),
+          "복원한 원본과 연속 입력 대조")
+    counts = {}
+    for part, size in (("train", 171), ("val", 172), ("test", 181)):
+        seen = []
+
+        def begin():
+            seen.append(0)
+
+            def consume(frame):
+                check(frame.ordinal == seen[-1] and frame.rgb.shape == (432, 768, 3), "원본별 입력 순서")
+                seen[-1] += 1
+
+            return consume
+
+        counts[part] = replay(out, part, pin, begin)
+        check(len(seen) == 5 and sum(seen) == counts[part] == size, f"{part} 분할 읽기")
+
+    first = cases["items"][0]
+    asset, ordinal = first["asset"], first["start"]
+    item = call(restored, "frame", "extract", asset, "--at", ordinal, "--out", "sample")
+    window = Studio()
+    window.show()
+    try:
+        window.set_project(Project(restored))
+        viewer = window.viewer
+        wait(lambda: not viewer.waiting)
+        viewer.select(asset, ordinal)
+        wait(lambda: not viewer.waiting)
+        check(viewer.position == ordinal and np.array_equal(viewer.rgb, rgb(item["first"])), "CLI와 화면 RGB")
+        check(window.grab().save(str(folder / "viewer.png")), "가상 화면 캡처")
+    finally:
+        window.close()
+        QApplication.processEvents()
+    return dict(verified=result, read=counts, cases=cases["total"], sample=file_hash(Path(item["first"])),
+                project=call(restored, "project", "verify"))
+
+
 def main():
+    parser = argparse.ArgumentParser(description="CLI와 Qt 화면, 원본과 복원한 판본을 대조합니다.")
+    parser.add_argument("--generated", action="store_true", help="촬영 자료 없이 새 모의 프로젝트로 검사")
+    args = parser.parse_args()
     run = ROOT / "artifacts/qa/cli/workflow" / datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
     run.mkdir(parents=True)
     print(run, flush=True)
@@ -249,12 +314,15 @@ def main():
     apply_theme(app)
     report = dict(environment=env, platform=app.platformName(), contacts_measured=False, local_only=True)
     try:
-        report["gui"] = video_workflow(run)
-        for case, name, expected in (("real", "실사 관측", (52, 4, 6)), ("simulation", "모의 연습", (96, 27, 36))):
-            report[case] = example(run / case, name, expected)
+        if args.generated:
+            report["generated_stream"] = generated_stream(run / "generated")
+        else:
+            report["gui"] = video_workflow(run)
+            report["real"] = example(run / "real", "실사 관측", (52, 4, 6))
+        report["simulation"] = example(run / "simulation", "모의 연습", (96, 27, 36), generated=args.generated)
         report["passed"] = True
     finally:
-        report["changed"] = snapshot(sources()) != env["source_sha256"]
+        report["changed"] = changed(env)
         (run / "run.json").write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf8")
     check(not report["changed"], "검사 중 소스 변경")
     print(json.dumps({k: v for k, v in report.items() if k != "environment"}, ensure_ascii=False, indent=2))

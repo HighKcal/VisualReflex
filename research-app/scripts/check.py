@@ -8,6 +8,7 @@ import platform
 import sqlite3
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 from zipfile import ZipFile, ZipInfo, ZIP_DEFLATED
 
 import av
@@ -30,7 +31,10 @@ def sources():
 
 
 def git(*args):
-    result = subprocess.run(["git", *args], text=True, cwd=ROOT, capture_output=True)
+    try:
+        result = subprocess.run(["git", *args], text=True, cwd=ROOT, capture_output=True)
+    except FileNotFoundError:
+        return None
     return result.stdout.strip() if not result.returncode else None
 
 
@@ -40,15 +44,23 @@ def snapshot(files):
 
 def archive_sources(run):
     files = sources()
+    modes = {}
     with ZipFile(run / "source.zip", "x", compression=ZIP_DEFLATED) as archive:
         for name, content in files.items():
             member = ZipInfo.from_file(ROOT / name, name)
+            modes[name] = oct(member.external_attr >> 16)
             archive.writestr(member, content, compress_type=ZIP_DEFLATED)
     return {"commit": git("rev-parse", "HEAD"), "git": git("status", "--short", "--branch", "-uall"),
             "platform": platform.platform(), "python": platform.python_version(), "cpu": platform.machine(),
             "sqlite": sqlite3.sqlite_version, "qt": PySide6.__version__, "numpy": np.__version__,
             "av": av.__version__, "ffmpeg": av.library_versions, "opencv": cv2.__version__,
-            "source_sha256": snapshot(files)}
+            "source_sha256": snapshot(files), "source_modes": modes}
+
+
+def changed(info):
+    files = sources()
+    return (snapshot(files) != info["source_sha256"] or
+            {key: oct((ROOT / key).stat().st_mode) for key in files} != info["source_modes"])
 
 
 def main():
@@ -60,10 +72,12 @@ def main():
                XDG_CONFIG_HOME=str(run / "config"))
     command = [sys.executable, "-B", "-W", "error", "-m", "unittest", "discover", "-s", "tests", "-v"]
     info = {"run": run.name, **archive_sources(run), "cwd": APP.name, "command": ["./scripts/python", *command[1:]]}
-    with (run / "tests.log").open("x", encoding="utf-8") as log:
-        result = subprocess.run(command, cwd=APP, env=env, stdout=log, stderr=subprocess.STDOUT)
+    with TemporaryDirectory(dir=run, prefix="work-") as temp:
+        env.update(TMPDIR=temp)
+        with (run / "tests.log").open("x", encoding="utf-8") as log:
+            result = subprocess.run(command, cwd=APP, env=env, stdout=log, stderr=subprocess.STDOUT)
     info["exit"] = result.returncode
-    info["changed_during_test"] = snapshot(sources()) != info["source_sha256"]
+    info["changed_during_test"] = changed(info)
     (run / "run.json").write_text(json.dumps(info, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     print("\n".join((run / "tests.log").read_text(encoding="utf-8").splitlines()[-10:]))
     if info["changed_during_test"]:
