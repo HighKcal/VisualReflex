@@ -51,7 +51,9 @@ def show_fitness(owner, *, preview=None, version=None, references=(), catalog_st
                 comparison = inspect_references(project, preview, references)
                 if comparison.blocked and comparison.summary not in preview.issues:
                     selected = replace(preview, issues=[*preview.issues, comparison.summary])
-        report = fitness(project, selected, progress=progress)
+        report = fitness(project, selected, progress=progress,
+                         cross_check=comparison.evidence(references) if comparison and not comparison.stale else None)
+        report["reference_digests"] = (report["details"]["cross_check"] or {}).get("sha256", [])
         report.pop("details")
         if not version:
             check_current()
@@ -218,6 +220,8 @@ class FitnessDialog(QDialog):
         selection = [scope]
         if report["version"]:
             selection.append(f"판본 ID  {report['version']}")
+            if report["reference_digests"]:
+                selection.append(f"판본에 남은 외부 대조표 지문 {len(report['reference_digests'])}개 · 원본 표 재검사 전")
         fingerprints = [f"선택 지문  {report['stamp']}"]
         if report["live_study_head"]:
             fingerprints.append(f"현재 조사 원장 지문  {report['live_study_head']}")

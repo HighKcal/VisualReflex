@@ -20,7 +20,7 @@ p="$d/practice.vrstudio"
 ./scripts/vr -p "$p" --json dataset fitness --plan "$d/plan.json" --summary
 ```
 
-`dataset fitness`는 생략하면 현재 관측 계획을 계산한다. `--plan`은 외부 대조 파일 지문과 수동 배정까지 확인한다. `--version`으로 고정 시점과 현재 사용 가능 여부를 살핀다. 과거의 외부 대조표는 판본에 첨부되지 않는다. 필요하면 `dataset plan --from-version … --reference …`로 다시 비교한다.
+`dataset fitness`는 생략하면 현재 관측 계획을 계산한다. `--plan`은 외부 대조 파일 지문과 수동 배정까지 확인한다. `--version`으로 고정 시점과 현재 사용 가능 여부를 살핀다. 계획과 새 고정 판본에 대해 외부 대조로 연결된 로컬 묶음도 독립 수와 실제 사용 이력에 반영한다. `external_references`는 지금 연 대조표 수, `frozen_reference_digests`는 고정 당시 서로 다른 표의 지문 수다. 원본 표·경로와 권리 정보는 첨부되지 않는다. 옛 판본에는 대조 연결도 없을 수 있다. 최신 대조가 필요하면 `dataset plan --from-version … --reference …`로 다시 비교한다.
 
 자동화는 `--require early --require false_alarm`처럼 필요한 항목을 지정한다. 충족하지 못하면 종료값 5와 `error.code=fitness_unmet`, `error.details`의 보고서를 확인한다. 조건을 지정하지 않으면 분석 자체가 성공할 때 종료값은 0이다. `--out`으로 새 파일에 남기는 전체 근거는 미달 때도 저장된다. `--summary`는 응답을 줄이고 `--details`는 전체를 표시한다. 실험 기록에 앱 커밋, 계획·판본 지문, `live_study_head`와 보고서 `report_sha256`을 보관한다.
 

@@ -6,7 +6,8 @@ from cli_support import CliCase
 from test_cli_batch import jobs
 from test_releases import Workspace
 from test_study import EVIDENCE, NEAR, PROTOCOL, SAFE, SOURCE, recorded
-from visualreflex import study
+from visualreflex import footprint, study
+from visualreflex.audit import verify_cross_check
 from visualreflex.dataset import Policy, digest, plan
 from visualreflex.duplicates import save_decision
 from visualreflex.edit import Motion, Recipe
@@ -14,8 +15,8 @@ from visualreflex.fitness import fitness
 from visualreflex.labels import Label
 from visualreflex.media import Cancelled, file_hash
 from visualreflex.motion import Box
-from visualreflex.project import Conflict, dumps
-from visualreflex.releases import freeze, snapshot
+from visualreflex.project import Conflict, Project, dumps
+from visualreflex.releases import export_bundle, freeze, restore_bundle, snapshot
 from visualreflex.render import render
 
 
@@ -296,6 +297,47 @@ class FitnessTests(Workspace):
 
 
 class FitnessCliTests(CliCase):
+    def test_external_match_is_counted_on_the_plan_and_frozen_inside_a_private_archive(self):
+        used = self.original(0)
+        policy = Policy(task="stream", ratios=(0, 0, 1))
+        first = freeze(self.p, "past", plan(self.p, policy))
+        study.register_use(self.p, first, "QA", "test", "training", "과거 사용")
+        self.p.update(used, archived=True)
+        a, b = self.original(1), self.original(2)
+        other = Project.create(self.root / "other")
+        for key in (used, a, b):
+            k = other.import_video(self.p.path(key))
+            other.update(k, origin="simulation", rights="allowed", session="shared")
+        path = self.root / "private.vrref"
+        footprint.save(other, freeze(other, "prior", plan(other, policy)), path)
+        saved = self.root / "plan.json"
+        self.cli("dataset", "plan", "--task", "stream", "--ratios", 0, 0, 1, "--reference", path, "--out", saved)
+        preview = self.cli("dataset", "fitness", "--plan", saved, "--details", "--min-groups", 2)["result"]
+        version = self.cli("dataset", "freeze", saved, "--name", "조사", "--apply")["result"]["id"]
+        value = snapshot(self.p, version)
+        self.assertNotIn(str(path), dumps(value))
+        evidence = value["cross_check"]
+        self.assertEqual(evidence["sha256"], [file_hash(path)])
+        self.assertEqual(evidence, preview["details"]["cross_check"])
+        self.assertEqual(len(evidence["connected"][0]), 3)
+        path.unlink()
+        held = self.cli("dataset", "fitness", "--version", version, "--details", "--min-groups", 2)["result"]
+        self.assertEqual((held["external_references"], held["frozen_reference_digests"]), (0, 1))
+        archive = self.root / "release.vrset"
+        export_bundle(self.p, version, archive)
+        restored = restore_bundle(archive, self.root / "restored")
+        old = fitness(restored, snapshot(restored, version), min_groups=2)
+        for r in (preview, held, old):
+            self.assertEqual(r["counts"]["test"]["groups"], 2)
+            self.assertEqual(r["relationships"]["independent_groups"]["test"], 1)
+            self.assertEqual(r["details"]["use"][0]["affected_groups"], 1)
+            self.assertTrue({"prior_use", "few_groups"} <= set(r["questions"]["risk"]["blocked_by"]))
+        self.assertIn("use_snapshot_missing", old["findings"])
+        for broken in (dict(evidence, connected=[["x", "y"]]), dict(evidence, sha256=[]),
+                       dict(evidence, connected=evidence["connected"] * 2)):
+            with self.assertRaisesRegex(ValueError, "대조표"):
+                verify_cross_check(dict(value, cross_check=broken))
+
     def test_unready_output_exit_summary_details_and_no_overwrite(self):
         self.scenario()
         out = self.root / "질문.json"

@@ -12,7 +12,7 @@ from pathlib import Path
 import re
 import sqlite3
 
-from .audit import identifier, require, same, timestamp, verify_project
+from .audit import identifier, require, same, timestamp, verify_cross_check, verify_project
 from .dataset import Plan, Policy, _plan, digest, latest_release, prior_groups, read_snapshot
 from .media import Reader, check_files, file_hash, jpeg, quiet
 from .project import Project, _copy, dumps, new_folder, now, pack, title, uid, unpack
@@ -89,6 +89,7 @@ def _selection(plan: Plan):
 
 
 def _write(db, data):
+    verify_cross_check(data)
     fingerprint = digest(data)
     try:
         db.execute("INSERT INTO releases VALUES(?,?,?,?,?)",
@@ -131,7 +132,9 @@ def freeze(project: Project, name: str, preview: Plan, progress=quiet, *, refere
         # archive has no earlier release bodies from which to recover them.
         db.executemany("INSERT OR IGNORE INTO import_groups VALUES(?,?)", sorted(fresh.graph.resolved))
         inputs = _inputs(db)
-        fmt = EXTENDED_FORMAT if fresh.policy.task == "stream" or "study" in inputs else FORMAT
+        if references:
+            inputs["cross_check"] = report.evidence(checked)
+        fmt = EXTENDED_FORMAT if fresh.policy.task == "stream" or "study" in inputs or references else FORMAT
         value = {"format": fmt, "id": uid(), "name": name, "created": now(),
                  "previous": previous, **inputs, **_selection(fresh)}
         if previous:
@@ -263,11 +266,11 @@ def _load_manifest(folder):
     require(hashlib.sha256(body).hexdigest() == checksum, "보관본 목차의 내용 지문이 다릅니다.")
     data = parse_json(body.decode("utf-8"))
     require(type(data) is dict and _KEYS <= set(data)
-            and set(data) <= _KEYS | {"prior_groups", "stream_inputs", "study"}
+            and set(data) <= _KEYS | {"prior_groups", "stream_inputs", "study", "cross_check"}
             and data["format"] in (FORMAT, LEGACY_FORMAT, EXTENDED_FORMAT),
             "알 수 없는 보관본 형식 또는 판본입니다.")
     require(("stream_inputs" in data) == (data["policy"]["task"] == "stream")
-            and (data["format"] == EXTENDED_FORMAT) == ("stream_inputs" in data or "study" in data),
+            and (data["format"] == EXTENDED_FORMAT) == bool({"stream_inputs", "study", "cross_check"} & data.keys()),
             "연속 입력·조사 기록과 보관 판본이 다릅니다.")
     require(digest(data) == checksum, "기준 보관본의 JSON 표기가 일치하지 않습니다.")
     identifier(data["id"])

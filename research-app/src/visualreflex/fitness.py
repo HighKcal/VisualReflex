@@ -75,7 +75,7 @@ def _motion(view, parents, index, inputs, checks, progress):
     return reports
 
 
-def _related(db, current, selection, log, checks):
+def _related(db, current, selection, log, checks, cross_check):
     """Count independent groups conservatively, even for a session-blind event split.
 
     Join asset IDs through both present and documented past sessions. Inspect
@@ -83,7 +83,7 @@ def _related(db, current, selection, log, checks):
     """
     edges, first = defaultdict(set), {}
 
-    def link(assets, groups):
+    def link(assets, groups, evidence):
         for row in assets:
             a = row["id"]
             if a not in current.assets:
@@ -94,10 +94,16 @@ def _related(db, current, selection, log, checks):
                     if a != b:
                         edges[a].add(b)
                         edges[b].add(a)
+        for row in evidence.get("connected", ()):
+            a = first["group", row[0]]
+            for key in row[1:]:
+                b = first["group", key]
+                edges[a].add(b)
+                edges[b].add(a)
 
-    link(current.assets.values(), current.graph.groups)
+    link(current.assets.values(), current.graph.groups, {} if isinstance(selection, dict) else cross_check)
     if isinstance(selection, dict):
-        link(selection["tables"]["assets"], selection["groups"])
+        link(selection["tables"]["assets"], selection["groups"], cross_check)
     prior = {(row["data"]["release"], row["data"]["fingerprint"]) for row in log.uses}
     for key, sha in sorted(prior):
         if isinstance(selection, dict) and key == selection["id"]:
@@ -110,7 +116,7 @@ def _related(db, current, selection, log, checks):
                         key, blocks=PHYSICAL)
             continue
         value = read_snapshot(saved)
-        link(value["tables"]["assets"], value["groups"])
+        link(value["tables"]["assets"], value["groups"], value.get("cross_check", {}))
     groups = {}
     for part in connected_components(current.assets, edges):
         groups.update(dict.fromkeys(part, min(part)))
@@ -378,7 +384,7 @@ def _by_split(stats, profiles, criteria, checks, related):
 
 
 def fitness(project, selection, *, min_groups=None, min_events=None, min_before_ms=None, min_after_ms=None,
-            distinct_backgrounds=False, progress=quiet):
+            distinct_backgrounds=False, cross_check=None, progress=quiet):
     """Evaluate the supplied selection and current restrictions, without decoding media."""
     criteria = dict(min_groups=min_groups, min_events=min_events, min_before_ms=min_before_ms, min_after_ms=min_after_ms)
     if any(v is not None and (type(v) is not int or v < 0) for v in criteria.values()):
@@ -388,6 +394,7 @@ def fitness(project, selection, *, min_groups=None, min_events=None, min_before_
     checks = _Checks()
     frozen = not isinstance(selection, Plan)
     if frozen:
+        cross_check = selection.get("cross_check")
         stored = project.rows("SELECT sha256 FROM releases WHERE id=?", (selection["id"],))
         if not stored or stored[0]["sha256"] != digest(selection):
             raise Conflict("해당 판본이 없거나 판본 지문이 다릅니다. 원래 프로젝트에서 다시 확인하세요.")
@@ -425,7 +432,8 @@ def fitness(project, selection, *, min_groups=None, min_events=None, min_before_
                 if digest(view.truth(key, included)) != digest(live.truth(key, included)):
                     checks.note("changed_evidence", "고정한 입력의 조사 근거가 변경되었습니다.", key, blocks=PHYSICAL)
         connections, details["segments"], invalid = _relationships(view, inputs, assignment, checks, distinct_backgrounds)
-        groups = _related(db, current, selection, live.log, checks)
+        details["cross_check"] = cross_check
+        groups = _related(db, current, selection, live.log, checks, cross_check or {})
         details["use"], related = _reuse(live.log, groups, assignment, inputs, checks)
         connections["independent_groups"] = related
         profiles, rules = _scan(db, selection, view, current, included, inputs, assignment, checks, criteria,

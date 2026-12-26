@@ -267,6 +267,25 @@ def _alignments(project, indices):
         Sync.fit((t.times[i], u.times[j]) for i, j in pairs)
 
 
+def verify_cross_check(value):
+    if "cross_check" not in value:
+        return
+    check = value["cross_check"]
+    require(type(check) is dict and set(check) == {"sha256", "connected"}
+            and type(check["sha256"]) is list and check["sha256"]
+            and all(isinstance(v, str) and re.fullmatch("[0-9a-f]{64}", v) for v in check["sha256"])
+            and check["sha256"] == sorted(set(check["sha256"])) and type(check["connected"]) is list,
+            "외부 대조표의 기록 형식 또는 내용 지문이 잘못됐습니다.")
+    groups = set(value["groups"].values())
+    fixed = {value["groups"][a]: s for a, s in value["exposure"].items()}
+    for row in check["connected"]:
+        require(type(row) is list and len(row) >= 2 and all(isinstance(k, str) and k in groups for k in row)
+                and row == sorted(set(row)) and len({fixed[k] for k in row if k in fixed}) <= 1,
+                "대조표로 연결한 묶음이 누락·중복되거나 고정 분할이 다릅니다.")
+        groups.difference_update(row)
+    require(check["connected"] == sorted(check["connected"]), "대조표 연결 순서가 다릅니다.")
+
+
 def verify_versions(db, progress=quiet):
     """Check immutable snapshots without treating current working labels as the old review."""
     from .study_log import load
@@ -327,6 +346,7 @@ def verify_versions(db, progress=quiet):
             if groups[a] in used:
                 exposure[a] = s
         require(same(v["exposure"], exposure), "판본의 누적 배정이 입력 이력과 다릅니다.")
+        verify_cross_check(v)
         locked, previous = exposure, row["sha256"]
         del v
     require(settings.get("release_start") == first and settings.get("release_head") == previous,

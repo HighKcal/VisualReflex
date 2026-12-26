@@ -287,9 +287,10 @@ def _fitness(ctx, args):
     out = ctx.output(args.out) if args.out else None
     tables = []
     source_hash = None
+    comparison = None
     if args.plan is not None:
         source, tables, document = _load(ctx, args.plan)
-        _compare(ctx, source, tables)
+        comparison = _compare(ctx, source, tables)
         source_hash = document["sha256"]
     elif args.version is not None:
         source = snapshot(ctx.project, ctx.version(args.version))
@@ -300,10 +301,13 @@ def _fitness(ctx, args):
     if any(x is not None and x < 0 for x in limits.values()):
         raise ValueError("분할별 하한과 문맥 시간은 0 이상 정수로 지정하세요.")
     report = fitness(ctx.project, source, distinct_backgrounds=args.distinct_backgrounds,
+                     cross_check=comparison.evidence(tables) if comparison else None,
                      progress=ctx.progress, **limits)
     for table in tables:
         check_files(table.files)
-    report.update(plan_sha256=source_hash, external_references=len(tables), required=args.require or [])
+    frozen = (report["details"]["cross_check"] or {}).get("sha256", ()) if args.version is not None else ()
+    report.update(plan_sha256=source_hash, external_references=len(tables), frozen_reference_digests=len(frozen),
+                  required=args.require or [])
     failures = [key for key in dict.fromkeys(report["required"]) if not report["questions"][key]["meets_checks"]]
     report["unmet"] = failures
     if out:

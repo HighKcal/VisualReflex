@@ -135,6 +135,12 @@ class Comparison:
     inactive_changes: int = 0
     stale: str = ""
     links: dict[str, Connection] = field(default_factory=dict)
+    # Only local group IDs and table digests, without external names or paths.
+    connected: tuple[tuple[str, ...], ...] = ()
+
+    def evidence(self, tables):
+        return dict(sha256=sorted({table.sha256 for table in tables}),
+                    connected=[list(keys) for keys in self.connected])
 
     @property
     def blocked(self):
@@ -296,9 +302,12 @@ def compare(db, preview: Plan, tables, history) -> Comparison:
                              locked_splits=past, inputs=sum(a in inputs for a in members[g])))
         return Connection(tuple(rows), tuple(s for s in SPLITS if s in splits), reason)
 
-    conflicts, matches, evidence, links = [], {}, {}, {}
+    conflicts, matches, evidence, links, connected = [], {}, {}, {}, []
     tracked = {r["group"] for table in tables for r in table.records}
     for part, splits, edges in _linked_claims(db, preview, tables, history):
+        local = tuple(sorted(key for kind, key in part if kind == "현재"))
+        if len(local) > 1:
+            connected.append(local)
         if tracked:
             link = connection(part, splits)
             for kind, key in part:
@@ -336,7 +345,8 @@ def compare(db, preview: Plan, tables, history) -> Comparison:
         if any(kind in ("사건 지문", "촬영 묶음 지문") for kind, _ in sources):
             proof += "  ·  두 프로젝트의 사건·촬영 ID가 같은 대상을 뜻하는지 확인하세요."
         details.append(f"{label}  ·  현재 {SPLIT_NAMES[current]} / 기존 {names(splits)}\n{proof}")
-    return Comparison(tuple(details), tuple(conflicts), changes, len(matches), len(changes.keys() - used), links=links)
+    return Comparison(tuple(details), tuple(conflicts), changes, len(matches), len(changes.keys() - used),
+                      links=links, connected=tuple(sorted(connected)))
 
 
 def inspect_references(project, preview, tables):
