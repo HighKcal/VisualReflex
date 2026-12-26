@@ -17,7 +17,7 @@ import zlib
 
 from ..audit import verify_lineage
 from ..media import Cancelled
-from ..project import CATALOG, Conflict, IntegrityError, Project
+from ..project import CATALOG, Conflict, IntegrityError, Project, ProjectBusy
 from ..releases import parse_json, versions
 
 
@@ -47,6 +47,8 @@ def classify(error):
         return Problem("cancelled", "실행을 중단했습니다.",
                        hint="완료한 항목은 유지됩니다. 목록과 검증 결과를 확인한 뒤 재시도하세요.", exit=130)
     message = str(error) or type(error).__name__
+    if isinstance(error, ProjectBusy):
+        return Problem("busy", message, hint="잠금이 풀린 뒤 project status와 변경 대상을 확인하세요.", exit=4)
     if isinstance(error, Conflict):
         return Problem("state_changed", message, hint="최신 상태와 변경 대상을 다시 확인하세요.", exit=4)
     if isinstance(error, FileNotFoundError):

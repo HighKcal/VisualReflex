@@ -2,16 +2,14 @@
 from __future__ import annotations
 
 import argparse
-from contextlib import closing, contextmanager
-import fcntl
-import os
+from contextlib import closing, contextmanager, nullcontext
 from pathlib import Path
 import signal
 import sqlite3
 import sys
 
 from .. import __version__
-from ..project import Project
+from ..project import Project, writer_lock
 from . import annotations, batch, clocks, dataset, edit, label_write, observations, projects, review
 from .common import Context, Help, Problem, classify, encode, new_path, state
 from .console import render
@@ -168,15 +166,7 @@ def _access(ctx, mode, apply, expected):
             raise ValueError("--expect는 기존 프로젝트에만 사용할 수 있습니다.")
         yield None, None
         return
-    fd = None
-    try:
-        if mode == "write":
-            fd = os.open(root, os.O_DIRECTORY | os.O_RDONLY)
-            try:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError as exc:
-                raise Problem("busy", "이 프로젝트에 다른 CLI 변경 작업이 진행 중입니다.",
-                              hint="작업 완료 후 project status를 다시 조회하세요.", exit=4) from exc
+    with writer_lock(root) if mode == "write" else nullcontext():
         project = Project(root, read_only=True)
         before = state(project)
         if expected is not None and expected != before:
@@ -192,9 +182,6 @@ def _access(ctx, mode, apply, expected):
             project = Project(root, checkpoint=ctx.write_checkpoint, after_commit=ctx.committed)
             ctx.expected_state = before
             yield project, before
-    finally:
-        if fd is not None:
-            os.close(fd)
 
 
 def _report(phase, count, total):

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ctypes
+import fcntl
 import json
 import os
 import re
@@ -224,6 +225,25 @@ def check_origin(meta, origin):
 
 class Conflict(ValueError):
     """Optimistic write rejected because a previously observed record changed."""
+
+
+class ProjectBusy(Conflict):
+    """Another Studio or CLI write session owns the project directory."""
+
+
+@contextmanager
+def writer_lock(root: Path):
+    """Advisory, process-lifetime lock for the GUI and mutating CLI sessions."""
+    fd = os.open(root, os.O_DIRECTORY | os.O_RDONLY)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise ProjectBusy("프로젝트를 다른 Studio 창이나 CLI 작업에서 사용 중입니다. "
+                              "해당 창에서 시작 화면으로 돌아가거나 진행 중인 작업을 마치세요.") from exc
+        yield
+    finally:
+        os.close(fd)
 
 
 class IntegrityError(ValueError):

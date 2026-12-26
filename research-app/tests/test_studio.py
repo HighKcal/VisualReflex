@@ -3,6 +3,7 @@ from fractions import Fraction
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 from tempfile import TemporaryDirectory
 from threading import Event
@@ -16,6 +17,7 @@ from PySide6.QtCore import QPointF, QSettings, Qt, QTimer, QUrl
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QFileDialog, QInputDialog, QMenu, QMessageBox
 
+from cli_support import VR
 from support import movie, sample, two_streams
 from visualreflex.media import Reader, file_hash
 from visualreflex.ui import editor, jobs, library, viewer, window
@@ -199,6 +201,36 @@ class StudioCase(unittest.TestCase):
 
 
 class StudioTests(StudioCase):
+    def test_project_session_serializes_windows_and_cli_writes_but_allows_queries(self):
+        def cli(*args, code=0):
+            r = subprocess.run([VR, "--json", "-p", self.p.root, *args],
+                               text=True, capture_output=True, timeout=20)
+            self.assertEqual(r.returncode, code, (r.stdout, r.stderr))
+            return json.loads(r.stdout)
+
+        self.import_clips(self.clip())
+        other = window.Studio()
+        self.addCleanup(self.close_window, other)
+        other.open_project(self.p.root)
+        self.assertIsNone(other.project)
+        self.assertIn("사용 중", self.errors.pop())
+        self.assertEqual(cli("project", "status")["result"]["videos"]["total"], 1)
+        self.assertEqual(cli("project", "rename", "허용 안 됨", "--apply", code=4)["error"]["code"], "busy")
+        self.w.open_project(self.root / "없음")
+        self.assertTrue(self.errors.pop())
+        self.assertIs(self.w.project, self.p)
+        self.assertEqual(cli("project", "rename", "여전히 잠김", "--apply", code=4)["error"]["code"], "busy")
+        self.w.home()
+        self.assertIsNone(self.v.project)
+        self.assertEqual(cli("project", "rename", "변경", "--apply")["result"]["name"], "변경")
+        other.open_project(self.p.root)
+        self.assertEqual(other.project.name, "변경")
+        other.close()
+        cli("project", "rename", "다시 열기", "--apply")
+        self.w.open_project(self.p.root)
+        self.ready()
+        self.assertEqual(self.w.project.name, "다시 열기")
+
     def test_recent_projects_selection_search_archive_and_restore(self):
         a, b = self.clip(), self.clip(2)
         first = self.import_clips(a, b, a)

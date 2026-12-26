@@ -1,6 +1,7 @@
 """Desktop integration. Processing and the project store have no Qt imports."""
 from __future__ import annotations
 
+from contextlib import ExitStack
 from pathlib import Path
 
 from PySide6.QtCore import Qt
@@ -11,7 +12,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..media import video_tracks
-from ..project import Project
+from ..project import Project, writer_lock
 from ..render import reproduce
 from .jobs import error, run_job
 from .library import Welcome, remember
@@ -42,6 +43,7 @@ class Studio(QMainWindow):
     def __init__(self):
         super().__init__()
         self.project = None
+        self._session = ExitStack()
         self.setWindowTitle("VisualReflex Studio")
         self.setAcceptDrops(True)
         self.stack = QStackedWidget()
@@ -210,8 +212,13 @@ class Studio(QMainWindow):
         self.viewer.right.setVisible(show)
 
     def home(self):
-        self.viewer.pause()
-        self.viewer._remember()
+        try:
+            self.viewer.select(None)  # Save the last view before releasing the writer.
+        except Exception as exc:
+            error(self, exc)
+            return
+        self.viewer.project = self.project = None
+        self._session.close()
         self.stack.setCurrentWidget(self.welcome)
         self.welcome.refresh()
         self.setWindowTitle("VisualReflex Studio")
@@ -262,17 +269,34 @@ class Studio(QMainWindow):
 
     def open_project(self, path):
         try:
-            self.set_project(Project(Path(path)))
+            self.set_project(Path(path))
         except Exception as exc:
             error(self, exc)
 
-    def set_project(self, project):
-        self.project = project
-        self.stack.setCurrentWidget(self.workspace)
-        self.viewer.set_project(project)
-        self._update()
-        remember(project)
-        self.viewer.setFocus()
+    def set_project(self, project: Project | Path):
+        # Acquire before opening an existing project, including any DB migration.
+        # A failed open must leave the previous project's session intact.
+        root = project.root if isinstance(project, Project) else project.expanduser().resolve()
+        switching = self.project is None or self.project.root != root
+        with ExitStack() as pending:
+            if switching:
+                pending.enter_context(writer_lock(root))
+            if not isinstance(project, Project):
+                project = Project(root)
+            previous = self.project
+            self.project = project
+            try:
+                self.viewer.set_project(project)
+            finally:
+                if self.viewer.project is project and switching:
+                    self._session.close()
+                    self._session = pending.pop_all()
+                elif self.viewer.project is not project:
+                    self.project = previous
+            self.stack.setCurrentWidget(self.workspace)
+            self._update()
+            remember(project)
+            self.viewer.setFocus()
 
     def choose_stream(self):
         self.viewer.pause()
@@ -483,4 +507,6 @@ class Studio(QMainWindow):
             self.viewer._remember()
         except Exception as exc:
             error(self, exc)
+        finally:
+            self._session.close()
         event.accept()
