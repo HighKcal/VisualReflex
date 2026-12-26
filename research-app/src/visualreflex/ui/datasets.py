@@ -20,6 +20,7 @@ from ..dataset import Policy, TASKS, SPLIT_NAMES, plan
 from ..exchange import export_research, import_events, verify_research
 from ..exposure import inspect_references
 from ..labels import LabelBook
+from ..project import Project
 from ..releases import (
     export_bundle, freeze, restore_bundle, review_export, snapshot, versions,
 )
@@ -76,11 +77,17 @@ def project_target(parent, title, name):
 
 
 def restore_dialog(parent):
-    folder = QFileDialog.getExistingDirectory(parent, "manifest.json이 있는 로컬 보관본 폴더")
+    from .. import backup
+    folder = QFileDialog.getExistingDirectory(parent, "신뢰하는 로컬 판본 보관본 또는 전체 백업 폴더")
     if not folder:
         return None
     target = project_target(parent, "복원할 새 프로젝트", f"{Path(folder).stem}-복원")
     if target:
+        if (Path(folder) / backup.DB).exists():
+            def load(tick):
+                backup.restore(Path(folder), target, tick)
+                return Project(target)
+            return run_job(parent, "전체 백업 검증과 프로젝트 복원", load)
         return run_job(parent, "보관본 검증과 프로젝트 복원", lambda tick: restore_bundle(folder, target, tick))
     return None
 

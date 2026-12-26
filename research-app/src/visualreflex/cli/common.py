@@ -57,6 +57,12 @@ def classify(error):
         return Problem("already_exists", message, hint="기존 내용을 확인하고 새 출력 경로를 지정하세요.", exit=4)
     if isinstance(error, sqlite3.OperationalError) and "locked" in message:
         return Problem("busy", message, hint="다른 쓰기 작업이 끝나면 상태를 확인하고 재시도하세요.", exit=4)
+    if getattr(error, "sqlite_errorcode", None) == sqlite3.SQLITE_FULL:
+        return Problem("io_error", message, hint="여유 공간을 확보하고 project verify로 반영된 항목을 대조하세요.", exit=6)
+    if isinstance(error, sqlite3.OperationalError) and "readonly" in message:
+        return Problem("recovery_required", message, exit=5,
+                       hint="접근 권한을 확인하세요. 비정상 종료 후라면 모든 작업을 닫고 "
+                            "-p NEW project rescue OLD --apply로 사본에서 복구하세요.")
     if isinstance(error, (sqlite3.DatabaseError, KeyError, IntegrityError, zlib.error)):
         return Problem("invalid_project", message, hint="project verify와 보관본을 대조하세요.", exit=5)
     if isinstance(error, (ValueError, OverflowError, ZeroDivisionError)):

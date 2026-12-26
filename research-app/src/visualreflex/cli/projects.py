@@ -5,6 +5,7 @@ from collections import Counter
 import json
 from pathlib import Path
 
+from .. import backup
 from ..labels import LabelBook, identity
 from ..media import Cancelled, check_files, file_hash, file_identity, scan, video_tracks
 from ..project import Conflict, Project, new_folder, title
@@ -28,6 +29,22 @@ def register(add):
     add("project demo", "Studio의 모의 연습 프로젝트 생성 (모의 승인 예 포함)", demo, mode="create")
     add("project status", "영상·사건·미작업·검수·사용권·판본 요약", status, example="-p DIR project status")
     add("project rename", "폴더를 유지하고 표시 이름 바꾸기", rename, mode="write").add_argument("name")
+    p = add("project backup", "초안과 모든 판본을 포함한 비공개 전체 백업", save_backup, mode="file")
+    p.add_argument("--out", required=True, help="로컬 새 폴더 (권장 .vrbackup)")
+    for name, summary, mode in (
+        ("backup-check", "전체 백업의 목록·파일 지문 검사", "standalone"),
+        ("restore", "전체 백업을 -p 새 경로에 복원하고 편집·이력 검증", "create"),
+    ):
+        p = add("project " + name, summary, load_backup, mode=mode)
+        p.add_argument("folder", help="신뢰하는 로컬 전체 백업 폴더")
+        p.add_argument("--sha256", help="백업 응답의 manifest_sha256")
+    add("project remnants", "중단된 임시 파일과 미등록 보관 파일 조사", leftovers)
+    p = add("project rescue", "비정상 종료된 프로젝트를 -p 새 사본에서 복구·검증", rescue, mode="create",
+            description="모든 창과 작업을 먼저 닫으세요. 원장과 복구 로그를 사본으로 복사해 등록 영상과 함께 검증합니다.")
+    p.add_argument("source", help="사용이 중지된 프로젝트 폴더")
+    p = add("project quarantine", "확인한 미등록 파일만 새 폴더로 분리", separate, mode="write")
+    p.add_argument("--out", required=True, help="같은 파일시스템의 새 폴더")
+    p.add_argument("--confirm", required=True, help="project remnants의 confirmation")
     for name, summary, mode in (("inspect", "외부 파일·폴더의 영상 스트림 조사", "standalone"),
                                 ("import", "영상 가져오기 · 원본을 관리 폴더에 복사하고 전 장 색인", "write")):
         p = add("video " + name, summary, ingest, mode=mode,
@@ -76,6 +93,34 @@ def register(add):
     p = add("video relink", "누락된 보관본만 동일한 지문의 파일로 복구", relink, mode="write")
     p.add_argument("video")
     p.add_argument("file")
+
+
+def save_backup(ctx, args):
+    return backup.backup(ctx.project, ctx.output(args.out), ctx.progress)
+
+
+def load_backup(ctx, args):
+    from .dataset_release import verification
+    target = ctx.root if args._command == "project restore" else None
+    with verification("backup_invalid", "원래 백업 폴더·지문을 대조하세요. 판본 보관본은 release restore를 씁니다."):
+        result = backup.restore(Path(args.folder), target, ctx.progress, expected=args.sha256)
+    if target:
+        ctx.project = Project(target)
+    return result
+
+
+def leftovers(ctx, args):
+    return backup.remnants(ctx.project, ctx.progress)
+
+
+def separate(ctx, args):
+    return backup.quarantine(ctx.project, ctx.output(args.out), args.confirm, ctx.progress)
+
+
+def rescue(ctx, args):
+    result = backup.rescue(Path(args.source), ctx.root, ctx.progress)
+    ctx.project = Project(ctx.root)
+    return result
 
 
 def metadata(p):

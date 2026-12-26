@@ -148,7 +148,7 @@ def new_output(path: Path, *, encoding="utf-8"):
         raise
 
 
-def _publish_directory(source, target):
+def publish_noreplace(source, target):
     """Ubuntu renameat2(RENAME_NOREPLACE) also protects existing empty folders."""
     rename = ctypes.CDLL(None, use_errno=True).renameat2
     rename.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint)
@@ -178,7 +178,7 @@ def new_folder(target: Path):
         yield output
         if not _owns(stage, parent_id) or not _owns(output, output_id):
             raise ValueError("저장 중 임시 폴더가 바뀌었습니다. 별도 경로에 다시 저장하세요.")
-        _publish_directory(output, target)
+        publish_noreplace(output, target)
         output_id = None
     finally:
         # Never recursively delete an unrelated directory moved onto either path.
@@ -459,6 +459,7 @@ class Project:
         source = Path(source).expanduser().resolve()
         if not source.is_file():
             raise FileNotFoundError(source)
+        source_stamp = file_identity(source)
         suffix = source.suffix.lower()
         if not re.fullmatch(r"\.[a-z0-9]{1,12}", suffix):
             suffix = ".bin"
@@ -471,7 +472,8 @@ class Project:
             if len(index.meta["video_streams"]) > 1:
                 name += f" · #{index.meta['stream']}"
             return self.publish(temp, name, index, progress=progress, imported_from=source,
-                                initial=initial, preserve_existing=preserve_existing)
+                                initial=initial, preserve_existing=preserve_existing,
+                                inputs={source: source_stamp})
 
     def publish(self, temp, name, index: Index, *, kind="original", parents=(),
                 recipe=None, mapping=None, progress: Progress = quiet, imported_from=None,
@@ -578,7 +580,14 @@ class Project:
                 finish()
         except BaseException:
             if linked:
-                _unlink_owned(dest, original)
+                # COMMIT can finish immediately before interruption or a failed
+                # post-commit notification. Only undo an uncommitted link.
+                try:
+                    registered = self.rows("SELECT 1 FROM assets WHERE id=?", (asset,))
+                except (sqlite3.Error, OSError):
+                    registered = True  # Leave uncertain files for explicit recovery.
+                if not registered:
+                    _unlink_owned(dest, original)
             raise
         return asset
 

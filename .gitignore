@@ -14,6 +14,9 @@ data/
 artifacts/
 *.vrstudio/
 *.vrset/
+*.vrbackup/
+*.vrstream/
+*.vrquarantine/
 *.sqlite*
 *.db
 *.db-wal

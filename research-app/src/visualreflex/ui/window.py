@@ -84,6 +84,7 @@ class Studio(QMainWindow):
         menu.addAction("새 프로젝트    Ctrl+N", self.new_project)
         menu.addAction("프로젝트 열기    Ctrl+O", self.choose_project)
         menu.addAction("모의 예제 만들기", self.make_demo)
+        menu.addAction("프로젝트 전체 백업…", self.backup)
         menu.addAction("로컬 보관본에서 복원", self.restore)
         menu.addSeparator()
         menu.addAction("영상 스트림 선택해 가져오기…", self.choose_stream)
@@ -461,6 +462,17 @@ class Studio(QMainWindow):
             self._update()
         except Exception as exc:
             error(self, exc)
+
+    def backup(self):
+        from ..backup import backup
+        self.viewer.pause()
+        path, _ = QFileDialog.getSaveFileName(self, "비공개 전체 백업 · 초안과 모든 판본 포함 · 새 폴더 이름",
+                                               f"{self.project.root.stem}.vrbackup")
+        if path:
+            project = self.project
+            result = run_job(self, "원장·영상 백업과 검증", lambda tick: backup(project, Path(path), tick))
+            if result:
+                self.message(f"전체 백업 완료 · {path} · 비공개로 보관하세요.")
 
     def restore(self):
         from .datasets import restore_dialog
