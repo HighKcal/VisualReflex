@@ -104,6 +104,10 @@ def _stdin():
             signal.signal(signum, handler)
 
 
+def event_text_file(value):
+    return value.lower().endswith(".txt") and not value.lstrip().startswith("[")
+
+
 def read_json(value):
     """Read a single strict JSON document from a literal, UTF-8 file, or explicit stdin."""
     text = str(value)

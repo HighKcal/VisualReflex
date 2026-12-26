@@ -124,7 +124,7 @@ def _save(path, body):
     return sha256(encoded).hexdigest()
 
 
-def _tree(folder, progress, stamps=None):
+def _tree(folder, progress, stamps=None, response_sha=None):
     if folder.is_symlink() or not folder.is_dir():
         raise ValueError(f"결과 폴더가 없거나 링크입니다. {folder}")
     files = {}
@@ -136,7 +136,18 @@ def _tree(folder, progress, stamps=None):
         if stamps is not None:
             stamps[path] = file_identity(path)
         files[str(path.relative_to(folder))] = file_hash(path, progress) if path.is_file() else None
+    if response_sha is not None and files.get("response.json") != response_sha:
+        raise Problem("invalid_run", f"응답 저장 중 내용이 변경되거나 사라졌습니다. {folder}", exit=5,
+                      hint="실제 저장한 결과를 확인하고 남은 작업만 새 폴더에 실행하세요.")
     return digest(files)
+
+
+def _unchanged(stamps):
+    try:
+        check_files(stamps)
+    except (ValueError, OSError) as exc:
+        raise Problem("invalid_run", f"검사 도중 작업 기록이 변경되었습니다. {exc}", exit=5,
+                      hint="완료한 단계와 출력을 따로 대조한 뒤 남은 작업을 재검사하세요.") from exc
 
 
 def _read(path):
@@ -165,6 +176,7 @@ def _history(ctx, folder, expected=None):
     try:
         if folder.is_symlink() or not folder.is_dir():
             raise ValueError("작업 폴더가 없거나 링크입니다.")
+        stamps = {p: file_identity(p) for p in (folder, folder / "jobs.json")}
         plan = _read(folder / "jobs.json")
         stamp = digest(plan)
         version = plan["format"]
@@ -188,7 +200,13 @@ def _history(ctx, folder, expected=None):
                 raise ValueError(f"회차 폴더 이름을 확인하세요. {run_dir}")
             prior = report
             previous = prior["sha256"] if prior else None
+            stamps[run_dir] = file_identity(run_dir)
+            report_file = run_dir / "report.json"
+            if report_file.is_file():
+                stamps[report_file] = file_identity(report_file)
             report = _report(run_dir, ids)
+            if report_file not in stamps:
+                raise ValueError("실행 중인 회차입니다. 완료 후 확인하세요.")
             body = {k: v for k, v in report.items() if k != "sha256"}
             if (digest(body) != report["sha256"] or report["previous"] != previous
                     or report["format"] != version or report["jobs_sha256"] != stamp or report["attempt"] != n):
@@ -215,7 +233,7 @@ def _history(ctx, folder, expected=None):
                 work = run_dir / key
                 if row["response"] != str(work / "response.json"):
                     raise ValueError("작업 폴더가 이동했습니다. 원래 위치에서만 대조하거나 이어서 실행하세요.")
-                if _tree(work, ctx.progress) != row["tree_sha256"]:
+                if _tree(work, ctx.progress, stamps) != row["tree_sha256"]:
                     raise ValueError(f"{n}회차의 {key} 응답이나 출력이 바뀌었습니다.")
                 if row["status"] == "success":
                     completed[key] = (work, row["tree_sha256"])
@@ -224,7 +242,8 @@ def _history(ctx, folder, expected=None):
             pending = [key for key in ids if key not in completed]
             if report["pending"] != pending or report["complete"] is not (not pending):
                 raise ValueError(f"{n}회차의 미완료 작업 목록이 다릅니다.")
-        return report, completed, frozen
+        _unchanged(stamps)
+        return report, completed, frozen, stamps
     except (OSError, KeyError, IndexError, TypeError, ValueError, Problem) as exc:
         if isinstance(exc, Problem) and exc.code == "invalid_run":
             raise
@@ -239,7 +258,7 @@ def _folder(path):
 
 def verify(ctx, args):
     folder = _folder(args.folder)
-    report, completed, frozen = _history(ctx, folder)
+    report, completed, frozen, stamps = _history(ctx, folder)
     if args.sha256 is not None and args.sha256 != report["sha256"]:
         raise Problem("run_changed", "작업의 마지막 회차 지문이 다릅니다.", exit=5,
                       hint="완료 회차가 추가되거나 사라졌는지, 보관한 latest_sha256과 경로를 확인하세요.")
@@ -260,6 +279,7 @@ def verify(ctx, args):
             raise Problem("invalid_run", "회차의 외부 입력 기록 형식이 잘못됐습니다.", exit=5) from exc
         if not comparison["same_inputs"]:
             comparison["hint"] = "외부 입력이 바뀌었거나 읽을 수 없습니다. 사용 전 batch check --details로 대조하세요."
+    _unchanged(stamps)
     return dict(out=folder, valid=True, attempts=report["attempt"], pinned=args.sha256 is not None, **counts,
                 format=report["format"], **comparison,
                 scope="valid는 응답과 출력, same_inputs는 외부 입력(구판은 null), same_state는 카탈로그 기준입니다. "
@@ -312,15 +332,16 @@ def _step(ctx, job, work, completed, expected, records):
     cache = {}
     values = {key: _bind(value, completed, cache) for key, value in vars(parsed).items()}
     for value, path in inputs.bound_paths(parsed, values):
-        if path in stamps or any(str(path) in r["files"] for rows in records.values() for r in rows):
-            continue
         # A verification step may forward the path made by an earlier producer.
         for key, (folder, _) in completed.items():
             if path.is_relative_to(folder / "files"):
-                check_receipt(key)
+                if path not in stamps:
+                    check_receipt(key)
                 break
+        else:
+            raise Problem("unverified_path", f"입력 경로 참조에는 앞 단계가 만든 파일을 지정하세요. {value}", exit=4)
         if path not in stamps:
-            raise Problem("unverified_path", f"앞 단계가 만든 파일이나 확인한 외부 입력을 지정하세요. {value}", exit=4)
+            raise Problem("unverified_path", f"생성 기록에 없는 경로입니다. {value}", exit=4)
     if values.get("out") is not None:
         values["out"] = str(work / "files" / values["out"])
         (work / "files").mkdir()
@@ -338,6 +359,8 @@ def _step(ctx, job, work, completed, expected, records):
         try:
             result = args._fn(ctx, args)
         except Exception as exc:
+            if isinstance(exc, Problem) and exc.code == "inputs_changed":
+                raise
             try:
                 guard()
             except Problem as changed:
@@ -368,8 +391,9 @@ def run(ctx, args):
     changes = []
     if args.resume:
         folder = _folder(args.out)
-        last, completed, frozen = _history(ctx, folder, digest(plan))
+        last, completed, frozen, stamps = _history(ctx, folder, digest(plan))
         inputs.guard(records)
+        _unchanged(stamps)
         changes = inputs.changes(last["inputs"], records)
         blocked = frozen.intersection(changes)
         failed = {row["id"] for row in last["steps"] if row.get("error") == "not_found"}
@@ -395,9 +419,14 @@ def run(ctx, args):
     else:
         folder = ctx.output(args.out)
         folder.mkdir(mode=0o700)
-        _save(folder / "jobs.json", plan)
+        jobs_file = folder / "jobs.json"
+        expected = _save(jobs_file, plan)
+        stamps = {jobs_file: file_identity(jobs_file)}
+        if file_hash(jobs_file, quiet) != expected:
+            raise Problem("invalid_run", "저장한 작업 목록이 변경되었습니다.", exit=5)
     run_dir = new_path(folder / f"{number:06}", active_run=folder)
     run_dir.mkdir()
+    stamps[folder] = file_identity(folder)
     reused = len(completed)
     steps = []
     code = 0
@@ -428,8 +457,9 @@ def run(ctx, args):
             code = issue.exit
         if row.get("error") in ("state_changed", "inputs_changed") or observed != ctx.expected_state:
             resumable = False
-        _save(work / "response.json", response)
-        row.update(after=observed, response=str(work / "response.json"), tree_sha256=_tree(work, quiet))
+        expected = _save(work / "response.json", response)
+        row.update(after=observed, response=str(work / "response.json"),
+                   tree_sha256=_tree(work, quiet, stamps, expected))
         steps.append(row)
         if response["ok"]:
             completed[key] = (work, row["tree_sha256"])
@@ -445,13 +475,16 @@ def run(ctx, args):
         except Problem as exc:
             resumable = False
             publication["publication_error"] = exc.error()
+    _unchanged(stamps)
     body = dict(format=FORMAT, jobs_sha256=digest(plan), previous=previous, attempt=number, steps=steps,
                 inputs=records, inputs_sha256=info["inputs_sha256"], changed_inputs=changes,
                 saved=now(), complete=complete, before=before, after=observed, pending=pending,
                 resumable=resumable, **publication)
     report = run_dir / "report.json"
     stamp = digest(body)
-    _save(report, dict(body, sha256=stamp))
+    if _save(report, dict(body, sha256=stamp)) != file_hash(report, quiet):
+        raise Problem("invalid_run", "저장한 회차 기록이 변경되었습니다.", exit=5)
+    _unchanged(stamps)
     result = dict(out=folder, complete=complete, attempt=number, report=report, latest_sha256=stamp,
                   succeeded=len(completed), resumable=resumable, **info, **publication,
                   input_changes=len(changes), changed_inputs=changes[:5] if args.summary else changes)

@@ -174,16 +174,21 @@ def status(ctx, args):
                 scope="활성 영상별 집계와 전체 프로젝트의 라벨 이력입니다. 출력 자격은 dataset selection에서 확인하세요.")
 
 
-def inputs(args):
-    if args.max_files < 1:
+def check_file_count(count, maximum):
+    if maximum < 1:
         raise ValueError("--max-files는 양수입니다.")
+    if count > maximum:
+        raise Problem("too_many_files", f"대상 파일이 {maximum}개를 초과했습니다.",
+                      hint="입력 폴더를 좁히거나 처리할 개수를 확인한 뒤 --max-files를 올리세요.")
+
+
+def inputs(args):
+    check_file_count(0, args.max_files)
     found = {}
 
     def collect(item):
         found[item.resolve(strict=True)] = None
-        if len(found) > args.max_files:
-            raise Problem("too_many_files", f"대상 파일이 {args.max_files}개를 초과했습니다.",
-                          hint="입력 폴더를 좁히거나 처리할 개수를 확인한 뒤 --max-files를 올리세요.")
+        check_file_count(len(found), args.max_files)
 
     for value in args.paths:
         path = Path(value).expanduser().resolve(strict=True)
@@ -250,6 +255,9 @@ def ingest(ctx, args):
                 known.add(key)
             else:
                 result = dict(status="inspected", **inspect(ctx, args, path))
+        except Problem as issue:
+            issue.details = dict(items=results, remaining=len(paths)-len(results))
+            raise
         except Conflict as error:
             issue = classify(error)
             issue.details = dict(items=results, remaining=len(paths)-len(results))

@@ -21,7 +21,7 @@ from ..project import dumps, new_folder, new_output
 from ..releases import parse_json
 from ..timing import Sync
 from .clocks import checked_alignment
-from .common import Problem, frame_range, page, read_json, resolve_many, review_matches, span, state
+from .common import Problem, event_text_file, frame_range, page, read_json, resolve_many, review_matches, span, state
 
 MAX_FRAMES = 120
 PER_SHEET = 6
@@ -158,7 +158,7 @@ def _select(ctx, args, video, timeline, rev):
 def _events(args):
     values = args.event or []
     if args.events is not None:
-        if args.events.lower().endswith(".txt") and not args.events.lstrip().startswith("["):
+        if event_text_file(args.events):
             lines = Path(args.events).expanduser().read_text(encoding="utf-8-sig").splitlines()
             values = [v.strip() for v in lines if v.strip()]
         else:

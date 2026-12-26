@@ -57,6 +57,18 @@ class BatchInputsTests(CliCase):
         self.assertFalse(self.out.exists())
         self.assertFalse(self.book.latest())
 
+    def test_brace_prefixed_event_list_is_a_text_file_in_both_check_and_queue(self):
+        events = self.root / "{events}.txt"
+        events.write_text("E1")
+        spec = jobs(("review", "review", "queue", "--events", events.name, "--out", "sheets"))
+        before = self.check(spec)
+        self.assertEqual(before["input_files"], 1)
+        events.write_text("E2")
+        error = self.cli("batch", "run", spec, "--out", self.out, "--confirm",
+                         before["confirmation"], status=4)["error"]
+        self.assertEqual(error["code"], "confirmation_required")
+        self.assertFalse(self.out.exists())
+
     def test_recursive_candidates_deleted_added_or_changed_after_success(self):
         folder = self.root / "대상"
         nested = folder / "한 단계"
@@ -108,11 +120,22 @@ class BatchInputsTests(CliCase):
     def test_asset_id_cannot_open_an_arbitrary_local_file(self):
         (self.root / self.a).write_text('{"notes":"외부 파일"}')
         spec = jobs(("item", "video", "info", self.a),
-                    ("draft", "label", "draft", self.a, "--data", "@item.id"))
+                    ("draft", "label", "draft", self.a, "--data", "@item.id"),
+                    ("later", "video", "inspect", self.a))
         result = self.cli("batch", "run", spec, "--out", self.out, "--apply",
                           "--confirm", self.check(spec)["confirmation"], status=7)["error"]["details"]
         self.assertEqual(result["steps"][-1]["error"], "unverified_path")
         self.assertFalse(self.book.latest())
+
+    def test_max_files_uses_the_union_of_candidates_at_check_time(self):
+        for name in ("a.mov", "b.mov"):
+            movie(self.root / name)
+        request = ("load", "video", "import", "a.mov", "b.mov", "--max-files", "1")
+        spec = jobs(("before", "project", "rename", "changed"), request)
+        problem = self.cli("batch", "check", spec, status=2)["error"]
+        self.assertEqual(problem["code"], "too_many_files")
+        self.assertEqual(self.check(jobs(("load", "video", "import", "a.mov", "a.mov",
+                                         "--max-files", "1")))["input_files"], 1)
 
     def test_nested_plan_pins_descriptor_and_events_even_when_plan_is_inline(self):
         self.approved(self.a, "첫 사건")
@@ -212,6 +235,65 @@ class BatchInputsTests(CliCase):
         verification = self.cli("batch", "verify", self.out)["result"]
         self.assertTrue(verification["valid"] and verification["complete"])
         self.assertFalse(verification["same_inputs"] or verification["resumable"])
+
+    def test_changed_response_cannot_redirect_a_later_write_or_receive_a_valid_receipt(self):
+        other = self.original(1)
+        spec = jobs(("which", "video", "info", self.a),
+                    ("change", "video", "set", "@which.id", "--name", "wrong"))
+        token = self.check(spec)["confirmation"]
+        args = catalogue().parse_args(["batch", "run", spec, "--confirm", token, "--apply", "--out", str(self.out)])
+        original = batch._save
+
+        def tamper(path, body):
+            result = original(path, body)
+            if path.name == "response.json" and path.parent.name == "which":
+                path.write_text(path.read_text().replace(self.a, other))
+            return result
+
+        with chdir(self.root), patch.object(batch, "_save", tamper), self.assertRaises(Problem) as exc:
+            invoke(Context(self.p.root), args, {})
+        self.assertEqual(exc.exception.code, "invalid_run")
+        self.assertNotIn("wrong", [a["name"] for a in self.p.assets()])
+        self.cli("batch", "verify", self.out, status=5)
+
+    def test_recheck_earlier_receipt_at_the_end_of_verification(self):
+        spec = jobs(("first", "video", "info", self.a), ("second", "project", "status"))
+        self.cli("batch", "run", spec, "--out", self.out)
+        file = self.out / "000001" / "first" / "response.json"
+        args = catalogue().parse_args(["batch", "verify", str(self.out)])
+        original = batch._tree
+
+        def change(folder, *args):
+            if folder.name == "second":
+                file.write_text("{}")
+            return original(folder, *args)
+
+        with chdir(self.root), patch.object(batch, "_tree", change), self.assertRaises(Problem) as exc:
+            invoke(Context(self.p.root), args, {})
+        self.assertEqual(exc.exception.code, "invalid_run")
+
+    def test_input_change_reports_prior_commits_during_a_multi_video_step(self):
+        source = self.root / "새 자료"
+        source.mkdir()
+        for n in (1, 2):
+            movie(source / f"{n}.mov", variant=n)
+        spec = jobs(("load", "video", "import", str(source)), ("after", "project", "rename", "stop"))
+        token = self.check(spec)["confirmation"]
+        args = catalogue().parse_args(["batch", "run", spec, "--confirm", token, "--apply", "--out", str(self.out)])
+        ctx = Context(self.p.root)
+
+        def change(phase, *_):
+            if phase == "등록 확인" and len(self.p.assets()) == 2:
+                (source / "추가.mov").write_bytes(b"late")
+
+        ctx.progress = change
+        with chdir(self.root), self.assertRaises(Problem):
+            invoke(ctx, args, {})
+        error = json.loads((self.out / "000001" / "load" / "response.json").read_text())["error"]
+        self.assertEqual(error["code"], "inputs_changed")
+        self.assertEqual(error["details"]["remaining"], 1)
+        self.assertEqual(error["details"]["items"][0]["id"], self.p.assets()[-1]["id"])
+        self.assertEqual(len(self.p.assets()), 2)
 
     def test_partial_import_does_not_allow_replacing_an_already_used_collection(self):
         source = self.root / "가져오기"

@@ -7,7 +7,7 @@ import stat
 from ..dataset import digest
 from ..media import file_hash, file_identity, stat_identity
 from . import dataset, projects
-from .common import Problem, read_json
+from .common import Problem, event_text_file, read_json
 
 
 # New commands need a review of their inputs, outputs and side effects before admission.
@@ -55,7 +55,7 @@ def _sources(args):
             if value is None or value.startswith("@"):
                 continue  # A prior step's output is checked against its receipt at binding.
             literal = kind in ("json", "plan") and value.lstrip().startswith(("{", "["))
-            if not literal:
+            if not literal or (field == "events" and event_text_file(value)):
                 source = dict(kind=kind, path=str(Path(value).expanduser().absolute()))
                 if kind == "video":
                     source.update(recursive=args.recursive, max_files=args.max_files, ingest=args.ingest)
@@ -144,6 +144,10 @@ def capture(args, progress):
     if args.jobs != "-" and not args.jobs.lstrip().startswith(("[", "{")):
         sources["$jobs"] = [dict(kind="jobs", path=str(Path(args.jobs).expanduser().absolute()))]
     records = _collect(sources, progress)
+    for key, job in args._jobs.items():
+        if job["command"] in ("video inspect", "video import"):
+            files = {p for row in records.get(key, []) for p in row["files"]}
+            projects.check_file_count(len(files), job["args"].max_files)
     if "$jobs" in records and read_json(args.jobs) != args._spec:
         raise Problem("inputs_changed", "지문을 확인하는 동안 작업 목록이 바뀌었습니다.", exit=4)
     guard(records)
