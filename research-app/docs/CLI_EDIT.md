@@ -48,10 +48,38 @@ V=Throwing-slowmotion-man2013.ogv
 ```
 
 - `front,left,right`는 정면·왼쪽·오른쪽 접근, `miss_left,miss_right`는 좌우로 빗나감이다. `--center-y 35`는 이 다섯 경로의 중심을 원본 높이의 35%에 둔다. 좌우 반전은 경로 합성 뒤에 적용한다.
-- `copy`는 관측 궤적을 따르고 `shift_left,shift_right`는 원본 폭의 15%만큼 옮긴다. `current`는 수동 목표 키를 쓴다. `restore`는 원위치 재합성, `remove`는 제거만 수행하며 배속과 무관하게 각각 한 편이다. 위 목록은 5 × 3 + 2 = 17편이다.
-- `--tempos`는 물체만 바꾼다. 선택 구간 첫 시각을 기준으로 물체 시각이 끝에 도달하면 이후 장에는 배경만 남는다. `--speed`는 합성 후 영상 전체의 표시 배속이다. 실제 물체의 m/s로 해석하지 않는다.
+- `copy`는 관측 궤적을 따르고 `shift_left,shift_right`는 원본 폭의 15%만큼 옮긴다. `current`는 수동 목표 키를 쓴다. `restore`는 원위치 재합성, `remove`는 제거만 수행한다. 기본 적용 범위에서는 배속과 무관하게 각각 한 편이므로 위 목록은 5 × 3 + 2 = 17편이다.
+- `--tempos`의 기본 범위는 `--tempo-scope object`다. 물체만 바꿔 배경 구간을 유지한다. 물체 시각이 끝에 도달하면 이후 장에는 배경만 남고 느리면 경로 끝이 잘릴 수 있다. `--speed`는 합성 후 영상 전체의 표시 배속이다. 실제 물체의 m/s로 해석하지 않는다.
 - `--item`은 조건 순번이며 `--at`은 **출력 장의 순번**이다. 위 5번 조건의 7번 장은 배경 입력 `source_ordinal=282`, 물체 입력 `object_ordinal=289`를 사용한다. 미리보기 PNG는 글자 없는 검토용 RGB다. JSON에 영상 ID와 지문, 원본 표시 시각, 가림 전 목표 박스, PNG 지문이 나온다.
 - 한 편에서 분리하는 물체는 하나다. 같은 입력에서 물체별로 다른 결과를 만들거나, 생성한 편집본을 새 입력으로 삼아 다음 물체를 합성한다. 두 번째 경우 좌표와 관측을 새 입력에서 다시 확인한다. 모든 후속 세대에 합성 제한이 남는다.
+
+### 배경과 경로를 함께 재생하기
+
+위의 추적 파일을 사용한다. **모든 물체 순번을 쓰려면** `--tempo-scope clip`에 고정 FPS 해제와 표본 간격 1을 조합한다. 배경 동작도 빨라지거나 느려진다. 아래 예시는 정면 접근과 오른쪽 빗나감, 두 대조군을 각 배속에 맞춘 8편이다. `--item 1`은 전체 2배속의 정면 접근이다.
+
+```sh
+./scripts/vr -p "$P" --json edit plan "$V" --start 275 --stop 301 \
+  --motion "$R/track.json" --paths front,miss_right,restore,remove \
+  --tempos 1/2,2 --tempo-scope clip --fps 원래 --stride 1 --out "$R/clip.json"
+./scripts/vr -p "$P" --json edit preview "$V" --queue "$R/clip.json" \
+  --item 1 --at 25 --out "$R/last.png"
+./scripts/vr -p "$P" --json edit render "$V" --queue "$R/clip.json" --apply
+```
+
+`--tempo-scope`를 지정할 때는 `--tempos`를 함께 쓴다. `--base`에서 `--paths`를 생략한 `clip`은 제거·원위치 대조군을 그대로 유지한다. `clip`은 물체 배속을 1로 놓고 선택한 배속을 공통 저장 배속에 곱한다. `--speed 3/2 --tempos 2`라면 저장 배속 3, 물체 배속 1이다. 결과의 두 값이 목록에 저장되므로 `--queue`에 옵션을 다시 붙이지 않는다. 여러 저장 배속과 교차해 같은 최종 설정이 나온 경우 첫 항목을 남긴다. 중복 정리 전 최대 64개다. [두 범위의 장수·길이 비교](SERIES.md#배속-적용-범위-선택)를 참고한다.
+
+물체가 있는 편집 조건은 `edit plan`의 `items[].motion_quality`, 생성 후에는 `edit show`의 `motion_quality`를 확인한다. 직접 부모의 시간표와 편집 설정을 기준으로 계산한다. `warnings`는 검사 신호이며 `manual_checks`는 따로 검토할 항목이다.
+
+| 확인할 항목 | 읽는 방법 |
+|---|---|
+| `last_pts_s`, `duration_s`, `fps_padding_s` | 출력 마지막 장의 시작 시각, 마지막 표시 길이를 포함한 끝, 고정 FPS로 채운 추가 시간이다. 단위는 초이며 분수 문자열이다. |
+| `source_skipped`, `source_repeated`, `object_skipped`, `object_repeated` | 배경 원본과 물체 원본에서 각각 사용하지 않은 입력 순번 수, 동일 순번을 다시 쓴 출력 장수다. 빠르게 한 뒤 FPS를 고정하면 끝 장도 빠질 수 있다. |
+| `path_complete`, `last_object_ordinal`, `object_frames`, `background_only_frames` | 마지막 물체 표본이 구간 끝 장까지 도달했는지, 마지막으로 쓴 물체의 입력 순번, 물체 표본이 있는 장수와 없는 장수다. 경로 중간 생략은 따로 확인한다. 제거만은 경로 도달 여부가 `null`이다. |
+| `box_visible_frames`, `first_visible_output`, `last_visible_output` | 자른 뒤 보호 영역과 검은 가림 밖에 목표 박스가 조금이라도 남은 장수와 첫·끝 출력 순번이다. `clipped_frames`는 일부 잘림, `outside_frames`는 완전 이탈이다. 남은 영역의 가림은 `partially_masked_frames`, `fully_masked_frames`로 센다. 일부 잘림과 가림은 한 장에 동시에 생길 수 있다. |
+| `max_axis_scale`, `inpaint_frames`, `alignment_fallbacks` | 화면 효과 전 물체 원본 박스 대비 목표 박스의 가로·세로 배율 중 최댓값, 주변 보간을 선택한 출력 장수, 정렬 대신 보간한 사유별 장수다. 확대와 복원은 경계·무늬를 직접 본다. |
+| `review_ordinals` | 시작·중간·끝, 가장 큰 배율, 가림·잘림·보간·배경만 나오는 구간의 첫·끝 부근을 고른 **출력 순번**이다. `edit preview --at`에 한 번에 하나씩 넣는다. 전 장 검수는 별도다. |
+
+위 예시의 출력 순번 25는 원본·물체 순번 300이고 표시 시작은 5/12초다. 같은 원본 구간의 물체만 2배속인 조건은 출력 순번 12에 물체 299, 13에는 물체 없음이다. [직계 편집본 비교](CLI_REVIEW.md)에서 기준 영상에 원본을 지정할 때는 출력 순번을 대응하는 원본 순번으로 바꾼다. 예를 들어 `--mode source --frames 287,288,300`으로 소실 전후와 끝을 비교한다.
 
 ### 미리보기의 시각과 박스 읽기
 
@@ -62,6 +90,8 @@ V=Throwing-slowmotion-man2013.ogv
 | `removed_box`, `target_box` | 원래 물체를 지울 박스와 이동 목표다. `box_space`는 자르기 전 입력 영상의 표시 픽셀 경계다. 왼쪽 위를 원점으로 오른쪽·아래가 양의 방향이며 `x,y,w,h`는 좌상단과 너비·높이다. |
 | `output_removed_box`, `output_target_box` | 자르기·반전·크기 변경을 적용하고 화면 안에 남은 사각형이다. `output_box_space`는 가림을 적용하기 전 출력 픽셀 경계다. 화면 밖이거나 해당 장에 목표가 없으면 `null`이다. |
 | `target_box_has_uncovered_area` | 목표 박스에 보호 영역과 검은 가림을 제외한 면적이 조금이라도 남는지 표시한다. 사각형 일부가 남아도 마스크 모양, 차분 분리, 흐림 등에 따라 실제 물체가 보이지 않을 수 있다. |
+| `object_pts`, `object_elapsed_s`, `object_estimated` | 물체를 가져온 장의 원시 PTS, 영상 시작 기준 표시 시각, 추정 시각 여부다. 원시 단위는 `source_time_base`다. 물체를 넣지 않은 장에는 세 값 모두 `null`이다. |
+| `removal_max_rgb_delta`, `insertion_max_rgb_delta` | 같은 출력 장에서 공통 화면 효과·잡음을 적용한 원본과 제거만, 제거만과 합성 사이의 RGB8 최대 채널 절대차다. 0이면 두 출력이 같고, 삽입하지 않은 경우 삽입 차이는 `null`이다. 0보다 커도 정확한 추적, 잔상 제거 또는 자연스러운 경계를 증명하지 않는다. |
 
 `sar`는 영상 한 픽셀의 가로 대 세로 비율이다. 박스 수치는 PNG 격자에 맞추며 여기에 SAR을 곱하지 않는다. SAR이 1이 아닌 영상을 정사각 픽셀로 표시하면 보이는 비율이 달라질 수 있다. 예를 들어 입력 박스 `[100,50,17,17]`에 `--crop 16,10,128,80 --mirror --size 64x40`을 적용하면 SAR이 4/3이어도 출력 박스는 `[13.5,20,8.5,8.5]`다.
 

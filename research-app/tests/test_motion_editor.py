@@ -60,6 +60,16 @@ class EditorTests(unittest.TestCase):
             self.app.processEvents()
             self.assertLess(monotonic(), end)
 
+    def test_feather_retains_cli_precision_until_explicit_change(self):
+        from dataclasses import replace
+        exact = replace(self.motion, feather=.55555555)
+        d = self.open(exact)
+        self.assertEqual(d._draft("move").feather, exact.feather)
+        self.assertIn(str(exact.feather), d.feather.toolTip())
+        d.feather.setValue(.555)
+        self.assertEqual(d._draft("move").feather, .555)
+        self.assertFalse(d.feather.toolTip())
+
     def test_aligned_plate_changes_only_with_source_geometry_and_plate(self):
         from dataclasses import replace
         fit = PlateFit(2, 12, ((2, -1),)*8)

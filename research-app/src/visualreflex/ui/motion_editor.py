@@ -387,7 +387,8 @@ class MotionEditor(QDialog):
         self.tempo.setMaximumWidth(108)
         self.tempo.editingFinished.connect(self._refresh)
         path.addLayout(_row(QLabel("물체 배속"), self.tempo, QLabel("배"), None))
-        path.addWidget(_note("배경 시각은 유지됩니다. 공이 구간 끝을 넘으면 배경만 표시됩니다."))
+        path.addWidget(_note("여기서는 배경 구간을 유지합니다. 빠르면 뒤에 배경만 남고 느리면 경로 끝이 잘릴 수 있습니다. "
+                             "배경과 경로를 함께 바꾸려면 설정 적용 후 Ctrl+M에서 배속 범위를 선택하세요."))
         stack.addWidget(self.path_tools)
         self.key_list = QTableWidget(0, 3)
         self.key_list.setAccessibleName("키프레임 목록")
@@ -449,7 +450,11 @@ class MotionEditor(QDialog):
         self.difference.setToolTip("빈 배경과 RGB 차이가 이 값 이하인 부분을 새 공에서 제외합니다.")
         self.shape = _combo([("타원", "ellipse"), ("사각형", "rect"), ("다각형", "polygon")],
                             "rect" if m.shape == "rectangle" else m.shape)
-        self.feather = _spin(0, max(1000, m.feather), m.feather, decimals=2, step=.25)
+        self._feather = m.feather
+        self.feather = _spin(0, max(1000, m.feather), m.feather, decimals=4, step=.25)
+        if self.feather.value() != m.feather:
+            self.feather.setToolTip(f"초기 정밀도 유지 · {m.feather} px. 직접 수정하면 새 값으로 저장합니다.")
+        self.feather.valueChanged.connect(self._edit_feather)
         self.padding = _spin(0, max(self.width_px, self.height_px), m.padding)
         self.feather.setSuffix(" px")
         self.padding.setSuffix(" px")
@@ -740,6 +745,10 @@ class MotionEditor(QDialog):
     def _keys(self):
         return self.target if self.tabs.currentIndex() == 1 else self.observed
 
+    def _edit_feather(self, value):
+        self._feather = value
+        self.feather.setToolTip("")
+
     def _draft(self, mode, *, preview=False, matching=False):
         plate = self._plate()
         if plate and self._omitted and not self.alignment and not matching:
@@ -749,7 +758,7 @@ class MotionEditor(QDialog):
                                      (dict(self.observed), dict(self.target), dict(self.methods)))
         return Motion(
             mode, observed, target, plate=plate,
-            shape=shape, feather=self.feather.value(), padding=self.padding.value(),
+            shape=shape, feather=self._feather, padding=self.padding.value(),
             difference=self.difference.value() if plate and self.difference.value() >= 0 else None,
             tempo=self.tempo.text().strip() if mode == "move" else "1",
             polygon=tuple(self.polygon) if shape == "polygon" else None,
@@ -880,7 +889,7 @@ class MotionEditor(QDialog):
         if observed:
             if shape != "polygon" or len(self.polygon) >= 3:
                 alpha = object_mask(rgb.shape[:2], observed, shape=shape, polygon=self.polygon,
-                                    feather=self.feather.value())
+                                    feather=self._feather)
                 inside = alpha > 0
                 mix = alpha[inside, None] * .48
                 rgb[inside] = rgb[inside] * (1 - mix) + np.array([255, 146, 89]) * mix

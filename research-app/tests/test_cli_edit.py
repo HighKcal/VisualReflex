@@ -117,6 +117,72 @@ class EditTests(CliCase):
         self.check_png(info, key)
         self.assertEqual({p["parent"] for p in self.p.parents(key)}, {self.asset, plate})
 
+    def test_whole_clip_keeps_all_vfr_donors_on_native_grid_through_replay(self):
+        spec = dumps({"observed": {"1": [13, 35, 17, 17], "10": [22, 35, 17, 17]}})
+        base = (self.asset, "--start", 1, "--stop", 11, "--motion", spec, "--paths", "front,restore,remove")
+        plan = self.cli("edit", "plan", *base, "--speed", "3/2", "--tempos", "1/2,2",
+                        "--tempo-scope", "clip", "--out", self.queue)["result"]
+        self.assertEqual((plan["count"], plan["frames"]), (6, 60))
+        self.assertEqual([r["speed"] for r in plan["items"]], ["3/4", "3"] * 3)
+        self.assertTrue(all(r["motion"]["tempo"] == "1" for r in plan["items"]))
+        item = plan["items"][1]
+        self.assertTrue(item["motion_quality"]["path_complete"])
+        self.assertIsNone(plan["items"][-1]["motion_quality"]["path_complete"])
+        args = (self.asset, "--queue", self.queue, "--item", 1)
+        preview = self.cli("edit", "preview", *args, "--at", 9, "--out", self.image)["result"]
+        self.assertEqual((preview["source_ordinal"], preview["object_ordinal"]), (10, 10))
+        self.assertEqual(preview["object_pts"], self.index.timeline.stamps[10].pts)
+        self.assertGreater(preview["insertion_max_rgb_delta"], 0)
+        self.assertGreater(preview["removal_max_rgb_delta"], 0)
+        output = self.cli("edit", "render", *args, "--apply")["result"]["items"][0]
+        key = output["id"]
+        self.assertEqual(output["physical_truth"], "invalid")
+        self.assertEqual(self.p.mapping(key), [[i, i] for i in range(1, 11)])
+        t = self.index.timeline
+        after = self.p.index(key).timeline
+        self.assertEqual(after.times, tuple((t.times[i] - t.times[1]) / 3 for i in range(1, 11)))
+        self.assertEqual(after.end, (t.times[11] - t.times[1]) / 3)
+        self.assertEqual(str(after.times[-1]), item["motion_quality"]["last_pts_s"])
+        self.assertEqual(self.cli("edit", "show", key)["result"]["motion_quality"], item["motion_quality"])
+        self.check_png(preview, key)
+        replay = self.cli("edit", "reproduce", key, "--apply")["result"]
+        self.assertEqual(self.p.mapping(replay["id"]), self.p.mapping(key))
+        self.assertTrue(verify_project(self.p)["replayed"])
+
+    def test_clip_speed_preserves_base_control_when_no_path_is_requested(self):
+        spec = dumps({"observed": {"0": [12, 35, 17, 17], "11": [23, 35, 17, 17]}})
+        bases = self.cli("edit", "render", self.asset, "--motion", spec, "--paths",
+                         "remove,restore", "--apply")["result"]["items"]
+        for mode, base in zip(("remove", "restore"), bases, strict=True):
+            item = self.cli("edit", "plan", self.asset, "--base", base["id"], "--tempo-scope",
+                            "clip", "--tempos", 2)["result"]["items"][0]
+            self.assertEqual(item["motion"]["mode"], mode)
+            self.assertEqual(item["motion_quality"]["object_frames"], 0 if mode == "remove" else 12)
+
+    def test_ambiguous_tempo_requests_and_out_of_range_products_do_not_publish(self):
+        spec = dumps({"observed": {"0": [12, 35, 17, 17], "11": [23, 35, 17, 17]}})
+        base = (self.asset, "--motion", spec, "--paths", "remove")
+        self.cli("edit", "plan", *base, "--out", self.queue)
+        for args in ((*base, "--tempo-scope", "clip"), (*base, "--tempos", 2, "--tempo-scope", "object"),
+                     (*base, "--tempos", 2, "--tempo-scope", "clip", "--speed", 40),
+                     (self.asset, "--queue", self.queue, "--tempo-scope", "clip")):
+            self.cli("edit", "render", *args, "--apply", status=2)
+        self.assertEqual(len(self.p.assets()), 1)
+        crossed = self.cli("edit", "plan", *base, "--tempos", "1/2,1", "--speed", "1,2",
+                           "--tempo-scope", "clip")["result"]
+        self.assertEqual([r["speed"] for r in crossed["items"]], ["1/2", "1", "2"])
+
+    def test_preview_uncovered_box_can_be_pixel_identical_after_filtering(self):
+        spec = dumps({"observed": {"0": [12, 35, 17, 17], "11": [23, 35, 17, 17]}})
+        args = (self.asset, "--motion", spec, "--paths", "front", "--noise", "7", "--seed", "456",
+                "--contrast", "0", "--tempos", "4")
+        info = self.cli("edit", "preview", *args, "--out", self.image)["result"]
+        self.assertTrue(info["target_box_has_uncovered_area"])
+        self.assertEqual((info["removal_max_rgb_delta"], info["insertion_max_rgb_delta"]), (0, 0))
+        tail = self.cli("edit", "preview", *args, "--at", 11, "--out", self.root / "end.png")["result"]
+        self.assertIsNone(tail["object_pts"])
+        self.assertIsNone(tail["insertion_max_rgb_delta"])
+
     def test_registered_plate_omissions_and_assumed_projection(self):
         blank = np.random.default_rng(482).integers(0, 256, (90, 160, 3), np.uint8)
         clip = blank.copy()
@@ -134,6 +200,9 @@ class EditTests(CliCase):
         self.assertEqual(recipe.version, 3)
         self.assertEqual(recipe.motion.alignment.step(2), "manual")
         self.assertEqual(recipe.motion.alignment.step(0), (0, 0))
+        quality = self.cli("edit", "show", result["items"][0]["id"])["result"]["motion_quality"]
+        self.assertEqual((quality["inpaint_frames"], quality["alignment_fallbacks"]), (1, {"manual": 1}))
+        self.assertTrue({1, 2, 3} <= set(quality["review_ordinals"]))
         self.assertEqual(len(recipe.motion.target), 5)
         self.assertEqual(recipe.motion.tempo, "3/2")
         self.cli("edit", "plan", source, "--stop", 5, "--motion", dumps(dict(spec, difference=2)), status=2)

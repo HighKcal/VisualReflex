@@ -8,15 +8,65 @@ import unittest
 from support import movie
 from visualreflex.edit import Motion, Recipe
 from visualreflex.effects import Look
-from visualreflex.media import Cancelled
+from visualreflex.media import Cancelled, Index
 from visualreflex.motion import Box
 from visualreflex.project import Project
 from visualreflex.projection import SphereProjection
-from visualreflex.series import APPROACH, PRESETS, combinations, prepare_series, preset_path
+from visualreflex.series import APPROACH, PRESETS, combinations, motion_quality, prepare_series, preset_path
 from visualreflex.timing import Stamp, Timeline
 
 
 class PresetTest(unittest.TestCase):
+    def test_donor_cutoff_and_fixed_fps_on_26_frame_interval(self):
+        index = Index({"width": 420, "height": 340}, Timeline(
+            (Stamp(i, 1) for i in range(302)), Fraction(1, 30)), [], {})
+        boxes = {i: Box(50, 50, 18, 14) for i in (275, 300)}
+
+        def quality(*, tempo="1", **kwargs):
+            motion = Motion("move", boxes, boxes, tempo=tempo)
+            return motion_quality(index, Recipe(275, 301, motion=motion, **kwargs))
+
+        slow = quality(tempo="1/2")
+        self.assertEqual((slow["last_object_ordinal"], slow["object_repeated"], slow["object_frames"]),
+                         (287, 13, 26))
+        self.assertFalse(slow["path_complete"])
+        fast = quality(tempo="2")
+        self.assertEqual((fast["object_frames"], fast["background_only_frames"], fast["last_visible_output"]),
+                         (13, 13, 12))
+        self.assertIn("object_ends_early", fast["warnings"])
+        self.assertTrue({12, 13} <= set(fast["review_ordinals"]))
+        for speed, last, end in [("1/2", "5/3", "26/15"), ("2", "5/12", "13/30")]:
+            q = quality(speed=speed)
+            self.assertTrue(q["path_complete"])
+            self.assertEqual((q["frames"], q["object_frames"], q["last_object_ordinal"]), (26, 26, 300))
+            self.assertEqual((q["last_pts_s"], q["duration_s"]), (last, end))
+        held = quality(speed="1/2", fps="30")
+        self.assertEqual((held["frames"], held["source_repeated"], held["source_skipped"]), (52, 26, 0))
+        skipped = quality(speed="2", fps="30")
+        self.assertEqual((skipped["frames"], skipped["source_skipped"], skipped["object_skipped"]), (13, 13, 13))
+        self.assertFalse(skipped["path_complete"])
+        sparse = quality(stride=5)
+        self.assertTrue(sparse["path_complete"])
+        self.assertEqual(sparse["object_skipped"], 20)
+        self.assertEqual(quality(fps="1")["fps_padding_s"], "2/15")
+        self.assertIsNone(motion_quality(index, Recipe(275, 301)))
+
+    def test_geometry_does_not_conflate_exit_occlusion_and_missing_donor(self):
+        index = Index({"width": 100, "height": 50}, Timeline(
+            (Stamp(i, 1) for i in range(5)), Fraction(1, 30)), [], {})
+        target = {i: Box(x, 12, 20, 10) for i, x in enumerate([0, 5, 20, 30, 90])}
+        observed = {i: Box(60, 12, 10, 10) for i in range(5)}
+        # Crop starts at x=10. Under mirror+resize the cover hides x=[20,30),
+        # touching the protection at x=[30,40). Together they cover target 2.
+        look = Look(crop=(10, 0, 80, 50), size=(40, 25), mirror=True, cover=(30, 0, 5, 25))
+        motion = Motion("move", observed, target, occluder=(30, 0, 10, 50), methods={1: "suggested"})
+        q = motion_quality(index, Recipe(0, 5, look, motion=motion))
+        self.assertEqual((q["object_frames"], q["box_visible_frames"], q["outside_frames"]), (5, 3, 1))
+        self.assertEqual((q["fully_masked_frames"], q["partially_masked_frames"], q["clipped_frames"]), (1, 2, 2))
+        self.assertEqual((q["max_axis_scale"], q["first_visible_output"], q["last_visible_output"]), (2, 0, 3))
+        self.assertIn("check_tracking", q["warnings"])
+        self.assertEqual(q["review_ordinals"], list(range(5)))
+
     def test_growth_uses_vfr_midpoint_and_unmodified_observations(self):
         times = (0, 2, 3, 4, 70, 100)
         timeline = Timeline((Stamp(n, 1) for n in times), Fraction(1, 1000))
@@ -39,6 +89,11 @@ class PresetTest(unittest.TestCase):
         self.assertGreater(path("right")[0].center[0], 100)
         self.assertEqual(path("miss_left")[5].x + path("miss_left")[5].w, 0)
         self.assertEqual(path("miss_right")[5].x, 200)
+        for i in range(100, 260):
+            observed[0] = observed[5] = Box(10, 20, i / 10, 17)
+            last = path("miss_left")[5]
+            self.assertEqual(last.x + last.w, 0)
+            self.assertEqual(path("miss_right")[5].x, 200)
         with self.assertRaises(ValueError):
             path("miss")
         with self.assertRaises(ValueError):
@@ -76,6 +131,32 @@ class PreflightTest(unittest.TestCase):
     def prepare(self, paths, tempos="1", recipe=None, **options):
         return prepare_series(self.project, self.source, "원본" * 150, recipe or self.base,
                               paths, tempos, **options)
+
+    def test_clip_speed_composes_exactly_and_controls_share_each_grid(self):
+        base = replace(self.base, speed="3/2", motion=replace(self.motion, tempo="4"))
+        entries = self.prepare(["current", "restore", "remove"], "1/2,2", base, tempo_scope="clip")
+        self.assertEqual(len(entries), 6)
+        for i, (name, recipe) in enumerate(entries):
+            self.assertEqual(recipe.speed, ("3/4", "3")[i % 2])
+            self.assertEqual(recipe.motion.tempo, "1")
+            self.assertIn(f"전체 {recipe.speed}×", name)
+            self.assertEqual(Recipe.from_dict(recipe.to_dict()), recipe)
+            quality = motion_quality(self.project.index(self.source), recipe)
+            self.assertEqual(quality["inpaint_frames"], 0)
+            self.assertIs(quality["path_complete"], None if i >= 4 else True)
+        self.assertEqual(base.motion.tempo, "4")
+        for scope, tempo in [("typo", "1"), ("clip", "44"), ("clip", "1/2,0.5")]:
+            with self.subTest(scope=scope, tempo=tempo), self.assertRaises(ValueError):
+                self.prepare(["remove"], tempo, base, tempo_scope=scope)
+
+    def test_clip_preflight_checks_visibility_on_each_final_grid(self):
+        # Only the last source frame has a visible target. The fast fixed
+        # grid skips it, even though the base and the slower grid use it.
+        targets = {i: Box(85 if i == 9 else 160, 12, 17, 17) for i in self.keys}
+        base = replace(self.base, motion=replace(self.motion, target=targets), fps="120")
+        self.assertEqual(len(self.prepare(["current"], "1/2", base, tempo_scope="clip")), 1)
+        with self.assertRaisesRegex(ValueError, "모든 출력 장"):
+            self.prepare(["current"], "1/2,64", base, tempo_scope="clip")
 
     def test_combination_preserves_review_and_global_conditions(self):
         motion = replace(self.motion, shape="polygon", polygon=((0, 0), (1, 0), (1, 1), (0, 1)),

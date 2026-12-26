@@ -17,7 +17,8 @@ from ..motion import Box
 from ..project import dumps, new_output, title
 from ..queuefile import read_queue, write_queue
 from ..render import _schedule, edit_provenance, render, reproduce, saved_edit
-from ..series import APPROACH, NAMES, check_motion_output, combinations, prepare_series, target_in_view
+from ..series import (APPROACH, NAMES, TEMPO_SCOPES, check_motion_output, combinations, motion_quality,
+                      prepare_series, target_in_view)
 from ..variations import FIELDS, LIMIT, _value, prepare_variants, variants
 from .common import Problem, classify, frame_range, span
 from .edit_motion import read_motion
@@ -55,7 +56,9 @@ def register(add):
             p.add_argument("--" + key, help=label + (" (예 640x360)" if key == "size" else ""))
         p.add_argument("--motion", metavar="JSON", help='관측 박스·분리 설정 파일, - 또는 JSON (예 {"label":"주석ID"})')
         p.add_argument("--paths", help="경로 목록 (예 front,left,right,miss_left,miss_right,restore,remove)")
-        p.add_argument("--tempos", help="물체 배속 목록 (예 1/2,1,2)")
+        p.add_argument("--tempos", help="배속 목록 (예 1/2,1,2). 기본은 물체만, clip은 배경과 함께")
+        p.add_argument("--tempo-scope", choices=tuple(TEMPO_SCOPES),
+                       help="object는 배경 구간 고정(기본), clip은 --tempos를 저장 배속에 곱함. 전체 경로는 고정 FPS 해제·간격 1")
         p.add_argument("--center-y", type=float, help="접근·빗나감 중심의 원본 높이 비율 (0~100, 기본 50)")
         if action == "plan":
             p.add_argument("--out", help="검사한 조건을 저장할 새 GUI 목록 JSON")
@@ -76,7 +79,8 @@ def register(add):
 def options(ctx, args):
     return dict(fields=FIELDS, colors={key: dict(min=lo, max=hi, default=d, decimals=n)
                                       for _, key, (lo, hi, d, _, n) in COLOR_FIELDS},
-                paths=NAMES, center_y_percent=[0, 100], tempo_count=[1, 6], speed=[.01, 64],
+                paths=NAMES, center_y_percent=[0, 100], tempo_count=[1, 6], tempo_scopes=TEMPO_SCOPES,
+                speed=[.01, 64],
                 fps=[.01, 2000], stride="1..stop-start", seed=[0, 2**31-1], native="원래",
                 max_conditions=LIMIT, max_megapixels=40, max_frames=MAX_OUTPUT_FRAMES,
                 motion_example={"observed": {"0": [12, 35, 17, 17], "4": [16, 35, 17, 17]}},
@@ -140,7 +144,8 @@ def _preflight(ctx, asset, index, entries, item=None):
 def _entries(ctx, args, asset, index):
     fields = {key: getattr(args, key) for key in FIELDS if getattr(args, key) is not None}
     if args.queue is not None:
-        changes = ("base", "mark", "start", "stop", "name", "motion", "paths", "tempos", "center_y", "crop", "cover")
+        changes = ("base", "mark", "start", "stop", "name", "motion", "paths", "tempos", "tempo_scope",
+                   "center_y", "crop", "cover")
         require(not (fields or args.mirror or args.fixed_noise or args.combine or args.one_factor or args.baseline)
                 and all(getattr(args, k) is None for k in changes), "--queue와 변경 조건은 함께 쓸 수 없습니다.")
         try:
@@ -152,6 +157,8 @@ def _entries(ctx, args, asset, index):
         _preflight(ctx, asset, index, entries, getattr(args, "item", None))
         return entries, rebound
 
+    require(args.tempo_scope is None or args.tempos is not None, "--tempo-scope에는 --tempos를 함께 지정하세요.")
+    scope = args.tempo_scope or "object"
     recipe = _base(ctx, args, asset, index)
     name = title(args.name if args.name is not None else "편집 · " + ctx.project.asset(asset)["name"][:295])
     settings = dict(combine=not args.one_factor, baseline=args.baseline)
@@ -167,14 +174,15 @@ def _entries(ctx, args, asset, index):
 
     motion = recipe.motion
     require(motion is not None, "경로·물체 배속을 지정하려면 --motion 또는 물체 편집본 --base가 필요합니다.")
-    paths = ([p.strip() for p in args.paths.split(",")] if args.paths is not None
-             else ["current" if motion.mode == "move" else "copy"])
+    default_path = "current" if motion.mode == "move" else motion.mode if scope == "clip" else "copy"
+    paths = [p.strip() for p in args.paths.split(",")] if args.paths is not None else [default_path]
     require(args.center_y is None or APPROACH.intersection(paths), "--center-y에는 접근·빗나감 경로가 필요합니다.")
-    require(args.tempos is None or set(paths) - {"remove", "restore"}, "원위치·제거에는 물체 배속을 쓰지 않습니다.")
+    require(scope == "clip" or args.tempos is None or set(paths) - {"remove", "restore"},
+            "원위치·제거에는 물체 배속을 쓰지 않습니다. 전체 배속은 --tempo-scope clip을 선택하세요.")
     require(args.motion is None or motion.projection is None, "가상 투영은 --paths 없이 JSON의 tempo를 사용하세요.")
     require(args.motion is None or not motion.target or "current" in paths, "직접 지정한 목표는 current로 사용하세요.")
     tempos = args.tempos if args.tempos is not None else motion.tempo
-    count = len(combinations(paths, tempos))
+    count = len(combinations(paths, tempos, tempo_scope=scope))
     bases = [(name, recipe)]
     if fields:
         bases = [((c.description + " · " + name)[:300], c.recipe)
@@ -182,9 +190,15 @@ def _entries(ctx, args, asset, index):
     require(count * len(bases) <= LIMIT, f"화면·시간과 경로 조합을 {LIMIT}개 이내로 나누세요.")
     entries = []
     for prefix, base in bases:
-        entries.extend(prepare_series(ctx.project, asset, prefix, base, paths, tempos,
+        entries.extend(prepare_series(ctx.project, asset, prefix, base, paths, tempos, tempo_scope=scope,
                                       centre_y=50 if args.center_y is None else args.center_y,
                                       reserved=[n for n, _ in entries], progress=ctx.progress))
+    if scope == "clip" and len(bases) > 1:
+        # Different products of --speed and --tempos can yield the same final grid.
+        unique = {}
+        for name, recipe in entries:
+            unique.setdefault(_fingerprint(recipe), (name, recipe))
+        entries = list(unique.values())
     return entries, 0
 
 
@@ -254,6 +268,8 @@ def plan(ctx, args):
         if key not in restrictions:
             _, restrictions[key] = edit_provenance(ctx.project, asset, index, recipe)
         row = _summary(index, restrictions[key], i, name, recipe)
+        if recipe.motion:
+            row["motion_quality"] = motion_quality(index, recipe, progress=ctx.progress)
         row["existing_id"] = matches.get(row["recipe_sha256"])
         if row["existing_id"]:
             ctx.validate_lineage(row["existing_id"])
@@ -311,6 +327,9 @@ def preview(ctx, args):
             data.update(plate_sha256=plate_info["sha256"], plate_estimated=_estimated(plate_info, timeline, n))
         donor, removed, target = motion.indices(source)
         data.update(object_ordinal=donor, removed_box=removed, target_box=target,
+                    object_elapsed_s=index.timeline.times[donor] if donor is not None else None,
+                    object_pts=index.timeline.stamps[donor].pts if donor is not None else None,
+                    object_estimated=_estimated(info, index.timeline, donor) if donor is not None else None,
                     box_space="source_display_pixel_edges", output_box_space="output_pixel_edges_clipped_before_masks",
                     output_removed_box=_output_box(op.geometry, removed),
                     output_target_box=_output_box(op.geometry, target))
@@ -321,6 +340,7 @@ def preview(ctx, args):
         rgb = op(reader.frame(source), args.at)
         if motion:
             data["target_box_has_uncovered_area"] = target_in_view(reader, source, op.geometry, recipe.look.cover)
+            data.update(reader.preview_deltas(source, args.at, op, rgb))
     ok, png = cv2.imencode(".png", cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR))
     require(ok, "미리보기 PNG를 만들 수 없습니다.")
     with new_output(out, encoding=None) as handle:
@@ -375,8 +395,10 @@ def generate(ctx, args):
             break
         except Exception as exc:
             issue = classify(exc)
-            if issue.code == "state_changed":
+            if issue.code in ("state_changed", "inputs_changed"):
                 issue.details = dict(items=rows, pending=list(selected[len(rows):]))
+                if issue is exc:
+                    raise
                 raise issue from exc
             rows.append(dict(row, status="failed", message=str(issue), code=issue.code, exit=issue.exit))
     failed = [r["item"] for r in rows if r["status"] == "failed"]
@@ -403,10 +425,13 @@ def show(ctx, args):
     ctx.validate_lineage(asset)
     source, name, recipe = saved_edit(ctx.project, asset)
     out = ctx.output(args.out) if args.out is not None else None
+    index = ctx.project.index(source)
+    quality = motion_quality(index, recipe, progress=ctx.progress)
     if out is not None:
-        write_queue(out, ctx.project, source, ctx.project.index(source), [(name, recipe)])
+        write_queue(out, ctx.project, source, index, [(name, recipe)])
     return dict(id=asset, name=name, source=source, parents=ctx.project.parents(asset),
-                record=json.loads(ctx.project.asset(asset)["recipe"]), recipe_sha256=_fingerprint(recipe), queue=out)
+                record=json.loads(ctx.project.asset(asset)["recipe"]), recipe_sha256=_fingerprint(recipe), queue=out,
+                motion_quality=quality)
 
 
 def replay(ctx, args):

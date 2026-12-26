@@ -2,11 +2,12 @@
 from __future__ import annotations
 
 from bisect import bisect_left
+from collections import Counter
 from dataclasses import replace
 
 from .edit import MotionRenderer, Recipe, rate
 from .effects import Geometry
-from .media import Cancelled, Progress, quiet
+from .media import Cancelled, Index, Progress, quiet
 from .motion import Box, interpolate
 from .project import Project, title
 from .render import _schedule
@@ -19,6 +20,7 @@ PRESETS = (("관측 경로 복사", "copy"), ("정면 접근", "front"),
 CONTROLS = (("원위치 재합성", "restore"), ("제거만", "remove"))
 APPROACH = frozenset(("front", "left", "right", "miss_left", "miss_right"))
 NAMES = {key: text for text, key in (*PRESETS, *CONTROLS, ("현재 2D 경로", "current"))}
+TEMPO_SCOPES = {"object": "물체만 · 배경 구간 고정", "clip": "경로와 배경 함께 · 구간 길이 변경"}
 
 
 def preset_path(preset: str, observed: dict[int, Box], timeline: Timeline, start: int,
@@ -48,25 +50,32 @@ def preset_path(preset: str, observed: dict[int, Box], timeline: Timeline, start
         if preset in ("miss_left", "miss_right"):
             sign = -1 if preset == "miss_left" else 1
             cx = .5 * width + sign * u * (.5 * width + bw / 2)
-        generated[i] = Box(cx - bw / 2, (height - bh) / 2, bw, bh)
+        x = cx - bw / 2
+        if last > first and i == last and preset in ("miss_left", "miss_right"):
+            # Anchor the edge exactly. Subtracting two rounded half-widths can
+            # leave a spurious positive sliver in a fully off-screen frame.
+            x = -bw if preset == "miss_left" else width
+        generated[i] = Box(x, (height - bh) / 2, bw, bh)
     return generated
 
 
-def combinations(paths, tempos: str) -> list[tuple[str, str]]:
-    """Parse exact rates once. Controls do not depend on foreground time."""
+def combinations(paths, tempos: str, *, tempo_scope="object") -> list[tuple[str, str]]:
+    """Controls follow the clip clock, never the independent object clock."""
+    if tempo_scope not in TEMPO_SCOPES:
+        raise ValueError("배속 적용 범위를 선택하세요.")
     if not paths:
         raise ValueError("경로나 대조 조건을 하나 이상 선택하세요.")
     if len(set(paths)) != len(paths) or any(key not in NAMES for key in paths):
         raise ValueError("알 수 없거나 중복된 경로가 있습니다.")
-    controls = {"restore", "remove"}
+    controls = {"restore", "remove"} if tempo_scope == "object" else set()
     speeds = []
     if any(key not in controls for key in paths):
         values = tempos.split(",")
         if not 1 <= len(values) <= 6 or not all(value.strip() for value in values):
-            raise ValueError("물체 배속 1~6개를 쉼표로 구분하세요.")
-        speeds = [str(rate(value.strip(), "물체 배속")) for value in values]
+            raise ValueError("배속 1~6개를 쉼표로 구분하세요.")
+        speeds = [str(rate(value.strip())) for value in values]
         if len(set(speeds)) != len(speeds):
-            raise ValueError("같은 물체 배속을 두 번 입력했습니다.")
+            raise ValueError("같은 배속을 두 번 입력했습니다.")
     return [(key, speed) for key in paths for speed in (["1"] if key in controls else speeds)]
 
 
@@ -83,14 +92,20 @@ def _unique(prefix, name, used):
 
 def target_in_view(renderer: MotionRenderer, frame: int, geometry: Geometry, cover=None) -> bool:
     """Can any of the target box remain after cropping and rectangular masks?"""
-    motion = renderer.motion
     _, _, box = renderer.prepared.indices(frame)
-    if box is None:
-        return False
+    return box is not None and "box_visible" in _target_flags(box, geometry, renderer.motion.occluder, cover)
+
+
+def _target_flags(box, geometry, occluder, cover):
+    """Classify continuous box edges, without claiming a pixel or an object is visible."""
     dest = geometry.bounds(box.x, box.y, box.w, box.h)
     if dest is None:
-        return False
-    guard = geometry.bounds(*motion.occluder) if motion.occluder else None
+        return ["outside"]
+    flags = []
+    if (box.x < geometry.x or box.y < geometry.y or box.x + box.w > geometry.x + geometry.w
+            or box.y + box.h > geometry.y + geometry.h):
+        flags.append("clipped")
+    guard = geometry.bounds(*occluder) if occluder else None
     masks = [guard] if guard else []
     if cover:
         x, y, w, h = cover
@@ -100,15 +115,118 @@ def target_in_view(renderer: MotionRenderer, frame: int, geometry: Geometry, cov
     left, top, right, bottom = dest
     xs = {left} | {c for _, _, c, _ in masks if left < c < right}
     ys = {top} | {d for _, _, _, d in masks if top < d < bottom}
-    return any(not any(a <= u < c and b <= v < d for a, b, c, d in masks)
-               for u in xs for v in ys)
+    if any(not any(a <= u < c and b <= v < d for a, b, c, d in masks)
+           for u in xs for v in ys):
+        flags.append("box_visible")
+        if any(a < right and c > left and b < bottom and d > top for a, b, c, d in masks):
+            flags.append("partially_masked")
+    else:
+        flags.append("fully_masked")
+    return flags
+
+
+def motion_quality(index: Index, recipe: Recipe, *, progress: Progress = quiet) -> dict | None:
+    """Summarize the actual output grid in bounded memory, without opening media.
+
+    Reaching the end of the path, sampling every donor, and having an uncovered
+    rectangle are three independent properties. None verifies object identity.
+    """
+    m = recipe.motion
+    if m is None:
+        return None
+    t = index.timeline
+    schedule, positions = recipe.prepare(t)
+    geometry = recipe.look.resolve(index.meta["width"], index.meta["height"])
+    total = len(schedule)
+    counts, fallbacks = Counter(), Counter()
+    first, last = {}, {}
+    previous_source = last_object = None
+    peak, peak_at = 0., 0
+
+    def record(flag, ordinal):
+        counts[flag] += 1
+        first.setdefault(flag, ordinal)
+        last[flag] = ordinal
+
+    for j, sample in enumerate(schedule):
+        if j % 1024 == 0:
+            progress("출력 경로와 가림 확인", j, total)
+        i = sample.source
+        counts["source_repeated"] += i == previous_source
+        previous_source = i
+        step = m.alignment.step(i) if m.alignment else None
+        if not m.plate or isinstance(step, str):
+            record("inpaint", j)
+            if step:
+                fallbacks[step] += 1
+        donor, _, target = positions.indices(i)
+        if donor is None:
+            record("background", j)
+            continue
+        counts["object"] += 1
+        counts["object_repeated"] += donor == last_object
+        last_object = donor
+        for flag in _target_flags(target, geometry, m.occluder, recipe.look.cover):
+            record(flag, j)
+        source_box = positions.observed[donor]
+        scale = max(target.w / source_box.w, target.h / source_box.h)
+        if scale > peak:
+            peak, peak_at = scale, j
+    progress("출력 경로와 가림 확인", total, total)
+
+    span = recipe.stop - recipe.start
+    removal = m.mode == "remove"
+    complete = None if removal else last_object == recipe.stop - 1
+    counts["source_skipped"] = span - total + counts["source_repeated"]
+    if not removal:
+        counts["object_skipped"] = span - counts["object"] + counts["object_repeated"]
+    risks = ("source_skipped", "source_repeated", "object_skipped", "object_repeated",
+             "clipped", "outside", "fully_masked", "partially_masked", "inpaint")
+    warnings = [flag for flag in risks if counts[flag]]
+    if complete is False:
+        warnings.append("path_incomplete")
+    if not removal and "background" in first:
+        warnings.append("object_ends_early")
+    if not removal and not counts["box_visible"]:
+        warnings.append("no_uncovered_box")
+    if peak > 1:
+        warnings.append("enlarged")
+    if any(method in ("suggested", "suggested_color", "color", "template") for method in m.methods.values()):
+        warnings.append("check_tracking")
+    if sum(recipe.start <= i < recipe.stop for i in m.observed) < span:
+        warnings.append("interpolated_observation")
+    # Keep both ends of each condition, including transitions between plate
+    # and inpaint. A long series must not create a frame-sized JSON payload.
+    review = {0, total // 2, total - 1, peak_at}
+    for j in first.values():
+        review.update((max(0, j - 1), j))
+    for j in last.values():
+        review.update((j, min(j + 1, total - 1)))
+    end = sample.time + sample.duration
+    duration = (t.boundary(recipe.stop) - t.times[recipe.start]) / schedule.speed
+    return dict(
+        basis="schedule_and_boxes", frames=total, last_pts_s=str(sample.time),
+        duration_s=str(end), fps_padding_s=str(end - duration),
+        source_skipped=counts["source_skipped"], source_repeated=counts["source_repeated"],
+        object_frames=counts["object"], object_skipped=counts["object_skipped"],
+        object_repeated=counts["object_repeated"], last_object_ordinal=last_object,
+        background_only_frames=counts["background"], path_complete=complete,
+        first_visible_output=first.get("box_visible"), last_visible_output=last.get("box_visible"),
+        box_visible_frames=counts["box_visible"], clipped_frames=counts["clipped"],
+        outside_frames=counts["outside"], fully_masked_frames=counts["fully_masked"],
+        partially_masked_frames=counts["partially_masked"], inpaint_frames=counts["inpaint"],
+        alignment_fallbacks=dict(fallbacks), max_axis_scale=peak or None,
+        review_ordinals=sorted(review), warnings=warnings,
+        manual_checks=["tracking", "removal_residue", "seams", "silhouette", "occlusion_order"],
+    )
 
 
 def prepare_series(project: Project, asset: str, name: str, recipe: Recipe, paths, tempos: str,
-                   *, centre_y=50, reserved=(), progress: Progress = quiet) -> list[tuple[str, Recipe]]:
+                   *, tempo_scope="object", centre_y=50, reserved=(),
+                   progress: Progress = quiet) -> list[tuple[str, Recipe]]:
     """Prepare every item and test every used source frame before returning any."""
     name = title(name)
-    options = combinations(paths, tempos)
+    options = combinations(paths, tempos, tempo_scope=tempo_scope)
     if type(centre_y) not in (int, float) or not 0 <= centre_y <= 100:
         raise ValueError("접근·빗나감의 중심 Y는 화면 높이의 0~100%로 지정하세요.")
     motion = recipe.motion
@@ -119,9 +237,7 @@ def prepare_series(project: Project, asset: str, name: str, recipe: Recipe, path
     index = project.index(asset)
     w, h = index.meta["width"], index.meta["height"]
     geometry = recipe.look.resolve(w, h)
-    # All variants retain the same output times, look and source interval.
-    schedule = recipe.plan(index.timeline)
-    _schedule(schedule, progress)
+    base = recipe.plan(index.timeline)
     project.verify_file(asset, progress)
     if motion.plate and motion.plate[0] != asset:
         project.verify_file(motion.plate[0], progress)
@@ -129,6 +245,7 @@ def prepare_series(project: Project, asset: str, name: str, recipe: Recipe, path
     used.update(row["name"] for row in project.rows("SELECT name FROM assets"))
     targets = {"current": motion.target, "restore": {}, "remove": {}}
     entries = []
+    schedules = {}
     for key, speed in options:
         if key not in targets:
             targets[key] = preset_path(key, motion.observed, index.timeline, recipe.start, recipe.stop, w, h)
@@ -136,20 +253,32 @@ def prepare_series(project: Project, asset: str, name: str, recipe: Recipe, path
                 offset = (centre_y - 50) * h / 100
                 targets[key] = {n: replace(box, y=box.y + offset) for n, box in targets[key].items()}
         mode = key if key in ("restore", "remove") else "move"
-        variant = replace(motion, mode=mode, target=dict(targets[key]), projection=None, tempo=speed,
+        # Compile the choice to existing clocks so old queues, saved recipes
+        # and plate alignment keep their exact rendering and replay semantics.
+        together = tempo_scope == "clip"
+        output_speed = str(rate(base.speed * rate(speed), "최종 저장 배속")) if together else recipe.speed
+        variant = replace(motion, mode=mode, target=dict(targets[key]), projection=None,
+                          tempo="1" if together else speed,
                           observed=dict(motion.observed), methods=dict(motion.methods))
-        prefix = NAMES[key] + (f" · 물체 {speed}×" if mode == "move" else "")
+        prefix = NAMES[key]
+        if together:
+            prefix += f" · 전체 {output_speed}×"
+        elif mode == "move":
+            prefix += f" · 물체 {speed}×"
         if key in APPROACH and centre_y != 50:
             prefix += f" · Y {centre_y:g}%"
-        item = replace(recipe, motion=variant)
-        item.plan(index.timeline)
+        item = replace(recipe, motion=variant, speed=output_speed)
+        if output_speed not in schedules:
+            schedule = item.plan(index.timeline)
+            _schedule(schedule, progress)
+            schedules[output_speed] = schedule
         entries.append((_unique(prefix, name, used), item))
 
     # Use the same renderer as the queue. A retimed foreground can hit an
     # occlusion or a bad mask even if the frame visible in the editor is valid.
     for i, (output, item) in enumerate(entries, 1):
         phase = f"{i}/{len(entries)}  ·  {output[:40]}  ·  합성 확인"
-        check_motion_output(project, asset, output, item, schedule, geometry, progress, phase)
+        check_motion_output(project, asset, output, item, schedules[item.speed], geometry, progress, phase)
     return entries
 
 

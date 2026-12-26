@@ -8,9 +8,10 @@ from dataclasses import asdict, dataclass, field, replace
 from fractions import Fraction
 from math import isfinite
 
+import cv2
 import numpy as np
 
-from .effects import Look
+from .effects import Filter, Look
 from .media import Index, Reader
 from .motion import Box, BoxTrack, composite, interpolate
 from .project import Project
@@ -184,9 +185,11 @@ class PreparedRenderer(AbstractContextManager):
             with Reader(project.path(a), ref) as reader:
                 self.plate = reader.frame(i)
 
-    def frame(self, i):
+    def frame(self, i, *, remove_only=False):
         m = self.motion
         j, original, target = self.prepared.indices(i)
+        if remove_only:
+            j = target = None
         rgb = self.background.frame(i)
         foreground = self.foreground.frame(j) if j is not None and j != i else None
         source = self.prepared.observed[j] if foreground is not None else None
@@ -196,6 +199,14 @@ class PreparedRenderer(AbstractContextManager):
         return composite(rgb, original, target, foreground=foreground, source=source,
                          plate=self.plate, shape=m.shape, feather=m.feather, padding=m.padding,
                          polygon=m.polygon, occluder=self.occluder, difference=m.difference, offsets=offsets)
+
+    def preview_deltas(self, source, ordinal, op: Filter, output):
+        """Compare RGB controls on the same grid and noise realization. No identity inference."""
+        target = self.prepared.indices(source)[2]
+        clean = op(self.frame(source, remove_only=True), ordinal) if target else output
+        before = op(self.background.frame(source), ordinal)
+        return dict(removal_max_rgb_delta=int(cv2.norm(before, clean, cv2.NORM_INF)),
+                    insertion_max_rgb_delta=int(cv2.norm(clean, output, cv2.NORM_INF)) if target else None)
 
     def close(self):
         self.background.close()

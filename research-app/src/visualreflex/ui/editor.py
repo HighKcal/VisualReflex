@@ -10,7 +10,7 @@ from typing import NamedTuple
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
-    QAbstractItemView, QAbstractSpinBox, QCheckBox, QDialog, QDoubleSpinBox, QFileDialog,
+    QAbstractItemView, QAbstractSpinBox, QCheckBox, QComboBox, QDialog, QDoubleSpinBox, QFileDialog,
     QFormLayout, QGridLayout, QHBoxLayout, QHeaderView, QLineEdit, QScrollArea, QSpinBox,
     QTableWidget, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget,
 )
@@ -20,9 +20,11 @@ from ..effects import COLOR_FIELDS, Filter, Look
 from ..media import EDIT_TAG, Cancelled, Reader
 from ..project import Project, dumps, title
 from ..queuefile import decode_entries, read_queue, write_queue
+from ..registration import REASONS
 from ..render import render
-from ..series import APPROACH, CONTROLS, NAMES, combinations, prepare_series
+from ..series import APPROACH, CONTROLS, NAMES, TEMPO_SCOPES, combinations, motion_quality, prepare_series
 from ..timing import clock
+from ..variations import LIMIT
 from .controls import FrameView, OutputSlider
 from .jobs import error, run_job
 from .motion_editor import MotionEditor
@@ -61,14 +63,14 @@ class SeriesDialog(QDialog):
     def __init__(self, editor, name, recipe):
         super().__init__(editor)
         self.setWindowTitle("물체 조건 일괄 추가")
-        fit_window(self, 594, 430)
+        fit_window(self, 620, 478)
         context_help(self, "SERIES.md")
         self.editor, self.name, self.recipe = editor, name, recipe
         self.items = []
         layout = pad(QVBoxLayout(self), 16, 10)
-        layout.addWidget(label("경로와 물체 배속", "title"))
-        layout.addWidget(note(f"관측 키 {len(recipe.motion.observed)}개와 마스크·복원·화면·저장 시간 조건을 유지합니다. "
-                              "모든 경로는 2D 합성이며 3D 가정과 실제 접촉 판정을 이어받지 않습니다."))
+        layout.addWidget(label("경로와 배속", "title"))
+        layout.addWidget(note(f"관측 키 {len(recipe.motion.observed)}개와 마스크·복원·화면 조건을 유지합니다. "
+                              "2D 합성 경로에는 3D 가정과 실제 접촉 판정을 이어받지 않습니다."))
         grid = QGridLayout()
         grid.setVerticalSpacing(8)
         self.paths = {}
@@ -86,15 +88,21 @@ class SeriesDialog(QDialog):
         self.centre_y.setAccessibleName("접근·빗나감 중심 Y")
         layout.addWidget(row(label("접근·빗나감 중심 Y"), self.centre_y,
                              label("원본 위쪽 0% · 아래쪽 100%", "muted"), None))
+        self.scope = QComboBox()
+        self.scope.setAccessibleName("배속 적용 범위")
+        for key, text in TEMPO_SCOPES.items():
+            self.scope.addItem(text, key)
+        layout.addWidget(row(label("배속 적용 범위"), self.scope, None))
         self.tempos = QLineEdit("1/2, 1, 2")
-        self.tempos.setAccessibleName("물체 배속 목록")
-        layout.addWidget(row(label("물체 배속"), self.tempos, label("쉼표로 1~6개 구분", "muted")))
-        layout.addWidget(note("물체 배속은 배경 시각을 바꾸지 않습니다. 공이 구간 끝을 넘으면 배경만 남습니다. "
-                              "중심 Y는 접근 3종과 빗나감 2종에만 적용합니다."))
+        self.tempos.setAccessibleName("배속 목록")
+        layout.addWidget(row(label("배속"), self.tempos, label("쉼표로 1~6개 구분", "muted")))
+        self.timing_hint = note("")
+        layout.addWidget(self.timing_hint)
         for text, key in CONTROLS:
             self.paths[key] = QCheckBox(text)
+        self.controls_hint = label("", "muted")
         layout.addWidget(row(label("대조 조건", "section"), self.paths["restore"], self.paths["remove"],
-                             label("배속과 무관하게 한 편씩", "muted"), None))
+                             self.controls_hint, None))
         layout.addStretch()
         self.summary = note("")
         self.confirm = button("검사 후 추가", self.accept, primary=True, name="addSeries")
@@ -106,6 +114,7 @@ class SeriesDialog(QDialog):
             check.setObjectName("series_" + key)
             check.toggled.connect(self._update)
         self.tempos.textChanged.connect(self._update)
+        self.scope.currentIndexChanged.connect(self._update)
         self._update()
 
     def _selected(self):
@@ -113,10 +122,19 @@ class SeriesDialog(QDialog):
 
     def _update(self):
         paths = self._selected()
+        scope = self.scope.currentData()
+        together = scope == "clip"
+        self.timing_hint.setText(
+            f"현재 저장 배속 {self.recipe.speed}×에 입력값을 곱합니다. 경로를 빠짐없이 보려면 "
+            "시간 탭에서 고정 FPS를 비우고 표본 간격을 1로 설정하세요." if together else
+            "배경 구간을 유지합니다. 빠르면 끝에 배경만 남고 느리면 경로 앞부분만 보일 수 있습니다.")
+        self.controls_hint.setText("배속별로 한 편씩" if together else "배속과 무관하게 한 편씩")
         self.centre_y.setEnabled(bool(APPROACH.intersection(paths)))
-        self.tempos.setEnabled(any(k not in ("restore", "remove") for k in paths))
+        self.tempos.setEnabled(together or any(k not in ("restore", "remove") for k in paths))
         try:
-            count = len(combinations(paths, self.tempos.text()))
+            count = len(combinations(paths, self.tempos.text(), tempo_scope=scope))
+            if count > LIMIT:
+                raise ValueError(f"한 번에 {LIMIT}편 이하로 나누세요.")
         except ValueError as exc:
             self.summary.setText(str(exc))
             self.confirm.setEnabled(False)
@@ -129,10 +147,11 @@ class SeriesDialog(QDialog):
             return
         self.centre_y.interpretText()
         paths, tempos, centre_y = self._selected(), self.tempos.text(), self.centre_y.value()
+        scope = self.scope.currentData()
         project, asset, name, recipe = self.editor.project, self.editor.asset, self.name, self.recipe
         reserved = [name for name, _ in self.editor.queue]
         items = run_job(self, "물체 조건 확인", lambda progress: prepare_series(
-            project, asset, name, recipe, paths, tempos, centre_y=centre_y,
+            project, asset, name, recipe, paths, tempos, tempo_scope=scope, centre_y=centre_y,
             reserved=reserved, progress=progress))
         if items:
             self.items = items
@@ -396,6 +415,11 @@ class Editor(QDialog):
         obj.addRow(self.motion_note)
         obj.addRow(self.motion_btn)
         obj.addRow(self.series_btn)
+        self.quality_btn = button("출력 경로 점검", self.check_path, name="checkPath")
+        self.next_review = button("다음 확인 장", self.next_path_sample, name="nextPathSample")
+        self.quality_note = note("")
+        obj.addRow(row(self.quality_btn, self.next_review))
+        obj.addRow(self.quality_note)
         obj.addRow(button("물체 편집 해제", lambda: self.set_motion(None)))
         obj.addRow(note(
             "원본에서 물체가 보이는 구간을 선택한 뒤 원래 위치와 새 경로를 지정하세요. "
@@ -420,6 +444,10 @@ class Editor(QDialog):
     def changed(self):
         if self._filling:
             return
+        self.review_ordinals = []
+        self.next_review.setEnabled(False)
+        self.quality_note.clear()
+        self.quality_note.hide()
         self._remember()
         for check, fields in ((self.crop_check, self.crop), (self.resize_check, self.output_size),
                               (self.cover_check, self.cover)):
@@ -543,6 +571,7 @@ class Editor(QDialog):
             self.motion_reader = None
         self._motion = m.snapshot() if m else None
         self.series_btn.setEnabled(m is not None)
+        self.quality_btn.setEnabled(m is not None)
         if m:
             mode = {"move": "경로 합성", "restore": "원위치 재합성", "remove": "배경 복원"}[m.mode]
             if m.projection:
@@ -552,6 +581,41 @@ class Editor(QDialog):
         else:
             self.motion_note.setText("물체 편집 없음")
         self.changed()
+
+    def check_path(self):
+        """Inspect the final sampling grid and crop, including held and dropped inputs."""
+        self._commit_spin()
+        self.preview()
+        if not self.single.isEnabled() or not self._motion:
+            return
+        index, recipe = self.index, self.recipe()
+        q = run_job(self, "출력 경로 점검", lambda progress: motion_quality(index, recipe, progress=progress))
+        if not q:
+            return
+        self.review_ordinals = q["review_ordinals"]
+        self.next_review.setEnabled(True)
+        lines = [f"출력 {q['frames']}장 · 저장 {recipe.speed}× · 끝 장 시작 {q['last_pts_s']}초",
+                 f"원본 생략 {q['source_skipped']}장 · 반복 {q['source_repeated']}장"]
+        if q["path_complete"] is not None:
+            end = "경로 끝 도달" if q["path_complete"] else "경로 끝 미도달"
+            lines += [f"{end} · 배경만 {q['background_only_frames']}장",
+                      f"물체 생략 {q['object_skipped']}장 · 반복 {q['object_repeated']}장",
+                      f"가림 밖에 박스가 남은 장 {q['box_visible_frames']}/{q['frames']}",
+                      f"일부 잘림 {q['clipped_frames']}장 · 화면 밖 {q['outside_frames']}장",
+                      f"일부 가림 {q['partially_masked_frames']}장 · 전체 가림 {q['fully_masked_frames']}장",
+                      f"목표 크기 최대 {q['max_axis_scale']:.2f}배"]
+        lines.append(f"주변 보간 {q['inpaint_frames']}장")
+        for reason, count in q["alignment_fallbacks"].items():
+            lines.append(f"배경 정렬 보류 · {REASONS[reason]} {count}장")
+        lines.append("시각과 박스 기준입니다. 다음 확인 장에서 추적 이탈, 잔상, 가림과 경계를 직접 살펴보세요.")
+        self.quality_note.setText("\n".join(lines))
+        self.quality_note.show()
+        self.preview()
+
+    def next_path_sample(self):
+        if self.review_ordinals:
+            j = self.slider.value()
+            self.slider.setValue(next((n for n in self.review_ordinals if n > j), self.review_ordinals[0]))
 
     def preview(self):
         self.refresh_timer.stop()
@@ -569,10 +633,20 @@ class Editor(QDialog):
             output = op(rgb, j)
             self.b.set_frame(output)
             end = schedule[n-1].time + schedule[n-1].duration
-            self.readout.setText(f"원본 {s.source+1} → 출력 {j+1}/{n}   {clock(s.time)}")
+            source = f"원본 {s.source+1}"
+            if recipe.motion:
+                donor = self.motion_reader.prepared.indices(s.source)[0]
+                source += f" · 물체 {donor+1}" if donor is not None else " · 배경만"
+            self.readout.setText(f"{source} → 출력 {j+1}/{n}   {clock(s.time)}")
             self.out_info.setText(f"{output.shape[1]} × {output.shape[0]}   ·   {float(end):.3f}초")
             caution = ("2D 합성 · 원본의 물리 충돌 정답은 무효입니다." if recipe.motion or self.synthetic else
                        "편집본의 가시성·방향·유효 구간을 다시 검수하세요.")
+            if recipe.motion and self.review_ordinals:
+                deltas = self.motion_reader.preview_deltas(s.source, j, op, output)
+                if not deltas["removal_max_rgb_delta"]:
+                    caution += "  제거 전후 RGB가 같습니다."
+                if deltas["insertion_max_rgb_delta"] == 0:
+                    caution += "  물체를 넣어도 RGB가 같습니다."
             if self.index.meta["warnings"]:
                 caution += "  원본 시각·형식 주의 사항은 영상 정보에서 확인하세요."
             self.warning.setText(caution)
