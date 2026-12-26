@@ -82,6 +82,12 @@ def cited_groups(components, claims):
         for added in waiting[key]:
             if not added <= files:
                 record(files | added)
+                # A group-level reference may cover an imported member and
+                # its siblings. Also recover a cited name formed before the
+                # siblings were added. Only expand aliases actually resolved.
+                if len(added) > 1:
+                    for sha in added - files:
+                        record(files | {sha})
 
 
 def connected_components(nodes, neighbors):

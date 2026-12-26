@@ -15,6 +15,7 @@ from visualreflex.labels import Label, LabelBook
 from visualreflex.media import Cancelled, file_hash
 from visualreflex.project import Project, dumps
 from visualreflex.releases import export_bundle, freeze, restore_bundle, snapshot, versions
+from visualreflex.split import group_id
 
 
 STREAM = Policy(task="stream")
@@ -27,6 +28,32 @@ def take(project, asset, recording, previous=None):
 
 
 class FootprintTests(Workspace):
+    def test_import_citations_survive_grouping_with_another_file_in_external_footprint(self):
+        a, b, c, d = [self.original(i) for i in range(4)]
+        sha = {k: self.p.asset(k)["sha256"] for k in (a, b, c, d)}
+        prior = Project.create(self.root / "이전")
+        members = [prior.import_video(self.p.path(k)) for k in (b, d)]
+        for k in members:
+            prior.update(k, session="공통", rights="allowed", origin="simulation")
+        with prior.db(True) as db:
+            db.execute("INSERT INTO import_groups VALUES(?,?)", (members[0], group_id([sha[a]])))
+        held = freeze(prior, "이전", plan(prior, STREAM, assignment=dict.fromkeys(members, "test")))
+        path = self.root / "previous.vrref"
+        footprint.save(prior, held, path)
+        ref = read_reference(path)
+        self.assertEqual(len(ref.associations), 2)
+        other = Project.create(self.root / "새 프로젝트")
+        x, y = [other.import_video(self.p.path(k)) for k in (a, c)]
+        for k in (x, y):
+            other.update(k, rights="allowed", origin="simulation")
+        with other.db(True) as db:
+            db.execute("INSERT INTO import_groups VALUES(?,?)", (y, group_id([sha[a], sha[b]])))
+        preview = plan(other, STREAM, assignment={x: "test", y: "train"})
+        report = inspect_references(other, preview, [ref])
+        self.assertEqual((report.matched, report.blocked), (2, True))
+        with self.assertRaisesRegex(ValueError, "배정 차이"):
+            freeze(other, "차단", preview, references=[ref])
+
     def test_snapshot_only_includes_exposed_groups_and_carries_forward_aliases(self):
         a, b, c = (self.original(i) for i in range(3))
         self.p.update(b, role="reference")
