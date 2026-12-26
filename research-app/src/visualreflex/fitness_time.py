@@ -42,10 +42,12 @@ def critical_spans(left, right, sync, clock, second, answer):
             primary, reference = bounds(clock, a, b), bounds(second, u, v)
             item = critical[field] = dict(primary=[a, b], reference=[u, v], primary_ns=primary,
                                           reference_ns=reference, overlap=None, flagged_pairs=0)
+            if field == "anchor" and answer.get("anchor_ns"):
+                item["anchor_ns"] = answer["anchor_ns"]
             if primary and reference:
                 ranges = [primary, reference]
-                if field == "anchor" and answer.get("anchor_ns"):
-                    ranges.append(answer["anchor_ns"])
+                if "anchor_ns" in item:
+                    ranges.append(item["anchor_ns"])
                 # A pair tolerance does not expand a measured event interval.
                 item["overlap"] = max(x[0] for x in ranges) < min(x[1] for x in ranges)
     return critical

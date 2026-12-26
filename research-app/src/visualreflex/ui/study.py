@@ -144,6 +144,10 @@ def _pair_summary(case):
         match = {True: "범위 중첩", False: "시각 불일치", None: "미측정"}[item["overlap"]]
         a, b = item["reference"]
         fields[label] = f'참조 {a+1}~{b}장 · {match} · 보류 {item["flagged_pairs"]}쌍'
+        if item["overlap"] is False:
+            for clock, key in (("주", "primary_ns"), ("참조", "reference_ns"), ("별도 기준", "anchor_ns")):
+                if span := item.get(key):
+                    fields[f"{label} · {clock}"] = f"[{span[0]}, {span[1]}) ns"
     return _section("대응 장 촬영 시각", fields)
 
 

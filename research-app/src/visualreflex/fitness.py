@@ -213,8 +213,10 @@ def _reference(report, record, checks, tasks):
     paired = record["reference_time"] = report["reference_time"]
     status = paired["status"]
     if status != "within_limit":
+        mismatches = [key for key, span in paired["critical"].items() if span["overlap"] is False]
         checks.note("reference_time_" + status, timing.PAIR_STATUS[status],
                     dict(case=report["id"], clock_issue=paired["clock_issue"], issues=paired["issues"],
+                         critical_mismatches=mismatches, max_pair_skew_ns=paired["max_pair_skew_ns"],
                          worst_pair=paired["worst_pair"], max_abs_delta_ns=paired["max_abs_delta_ns"]),
                     blocks=() if paired["usable"] else tasks)
 

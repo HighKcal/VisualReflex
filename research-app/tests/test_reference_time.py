@@ -143,6 +143,25 @@ class ReferenceTimeTests(CliCase):
         self.assertFalse(t["critical"]["contact"]["overlap"])
         self.assertEqual(t["status"], "mismatch")
 
+    def test_fitness_explains_anchor_only_failure_even_when_every_pair_passes(self):
+        self.shift(50)
+        start = EPOCH + 7 * MS
+        instant = [start + 1, start + 8]
+        self.event(instant, protocol=dict(PROTOCOL, max_pair_skew_ns=60))
+        release = freeze(self.p, "anchor", plan(self.p, STREAM))
+        result = self.cli("dataset", "fitness", "--version", release, "--details",
+                          "--require", "early", status=5)["error"]["details"]
+        example, = result["findings"]["reference_time_mismatch"]["examples"]
+        self.assertEqual(example["issues"], {})
+        self.assertEqual(example["critical_mismatches"], ["anchor"])
+        self.assertEqual(example["max_pair_skew_ns"], example["max_abs_delta_ns"])
+        spans = result["details"]["events"][0]["reference_time"]["critical"]
+        self.assertEqual(spans["anchor"]["anchor_ns"], instant)
+        self.assertGreater(spans["anchor"]["reference_ns"][0], instant[1])
+        self.assertNotIn("anchor_ns", spans["contact"])
+        self.assertTrue(spans["contact"]["overlap"])
+        self.assertFalse(study.cases(self.p, blind=True)[0]["reference_time"]["critical"])
+
     def test_signed_pair_bounds_and_protocol_uncertainty_are_not_rounded(self):
         for invalid in (-1, "0", 0.0, False, True, None):
             with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, "max_pair_skew_ns"):

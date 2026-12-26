@@ -410,6 +410,22 @@ class ReadingTests(unittest.TestCase):
         self.assertIn("두 판독 일치", d.results.toPlainText())
         self.assertIn("최종 판정 보류 · 촬영 시각", d.results.toPlainText())
 
+    def test_anchor_time_diagnostics_only_in_the_unblinded_result(self):
+        ref, evidence = self.multiview()
+        self.capture(self.a, 0, "same")
+        self.capture(ref, 46, "same")
+        case = study.prepare_case(self.p, self.a, "의뢰자", self.protocol, evidence, start=4, stop=8)
+        answer = dict(ANSWER, risk="danger", anchor_kind="closest", anchor=[5, 6],
+                      anchor_ns=[51, 55], reason="모의 관측")
+        for actor in ("첫 사람", "둘째 사람"):
+            study.record_reading(self.p, case["id"], actor, answer)
+        d = self.dialog()
+        self.assertNotIn("별도 기준", d.brief.toPlainText())
+        result = d.results.toPlainText()
+        self.assertIn("위험 기준 · 별도 기준", result)
+        for interval in ("[50, 57)", "[56, 63)", "[51, 55)"):
+            self.assertIn(interval + " ns", result)
+
     def test_reference_clock_and_limit_are_not_narrowed_by_the_case_selector(self):
         ref, evidence = self.multiview()
         epoch = 2**63
