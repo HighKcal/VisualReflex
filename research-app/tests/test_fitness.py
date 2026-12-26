@@ -261,6 +261,39 @@ class FitnessTests(Workspace):
                 self.assertFalse(item["confirmed"])
                 self.assertEqual(item["clock_order"]["clock_reversal_from"], event)
 
+    def test_damaged_clock_in_excluded_evidence_cannot_restore_ordinary_time(self):
+        event = self.event(0, recording="take", first_ordinal=0)
+        quiet = self.general(1, recording="take", first_ordinal=12)
+        self.p.update(event, rights="pending")
+        self.assertFalse(fitness(self.p, plan(self.p, STREAM))["questions"]["false_alarm"]["meets_checks"])
+        table = self.p.work(event, "capture")
+        table["rows"][4][1] += 1
+        self.p.save_work(event, "capture", table)
+        preview = plan(self.p, STREAM)
+        self.assertEqual(set(preview.inputs), {quiet})
+        damaged = fitness(self.p, preview)
+        self.assertFalse(damaged["questions"]["false_alarm"]["meets_checks"])
+        item, = damaged["details"]["windows"]
+        self.assertEqual(item["status"], "stale")
+        self.assertFalse(item["confirmed"])
+        self.assertIsNone(item["observed_ns"])
+        self.assertIn(event, " ".join(item["reasons"]))
+        self.assertIn("PTS", " ".join(item["reasons"]))
+        self.assertFalse(study.cases(self.p, asset=quiet, blind=True)[0]["reasons"])
+        with self.assertRaisesRegex(ValueError, "PTS"):
+            freeze(self.p, "손상", preview)
+        # A corrected clock restores eligibility if the measurements are ordered.
+        table = measured(self.p, event)
+        for row in table["rows"]:
+            row[3] -= 12*MS
+            row[4] -= 12*MS
+        table.pop("sha256")
+        table["sha256"] = digest(table)
+        self.p.save_work(event, "capture", table)
+        repaired = fitness(self.p, plan(self.p, STREAM))
+        self.assertTrue(repaired["questions"]["false_alarm"]["meets_checks"])
+        self.assertIsNotNone(repaired["details"]["windows"][0]["observed_ns"])
+
     def test_earlier_ordinary_time_held_by_later_unselected_mark_and_rechecked_on_freeze(self):
         quiet = self.general(0, recording="take", first_ordinal=0)
         old = snapshot(self.p, freeze(self.p, "일반", plan(self.p, STREAM)))

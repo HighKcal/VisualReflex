@@ -291,6 +291,9 @@ class View:
             intervals = self.marked[other] + [(r["data"]["start"], r["data"]["stop"])
                                                for r in self.requests(other) if not r["data"]["label"]]
             if intervals:
+                if other in self.bad_clocks:
+                    raise ValueError("같은 촬영·카메라의 다른 원본에 촬영 기록 오류가 있습니다. "
+                                     f"{other} · {self.bad_clocks[other]}")
                 require(start is not None and second is not None,
                         "같은 촬영과 카메라에 다른 기록이 있습니다. 두 원본의 촬영 시작 순번을 먼저 확인하세요.")
                 require(not any(i + second < hi + start and j + second > lo + start for i, j in intervals),

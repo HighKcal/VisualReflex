@@ -311,6 +311,8 @@ def _scan(db, selection, view, current, included, inputs, assignment, checks, cr
                           status=window["status"], clock_id=window["clock_id"],
                           confirmed=window["decision"] is not None, observed_ns=None)
             _reference(window, record, checks, ("false_alarm",))
+            if window["reasons"]:
+                record["reasons"] = window["reasons"]
             if order := window.get("clock_order"):
                 record["clock_order"] = order
                 if any(other not in inputs for other in order.values()):
