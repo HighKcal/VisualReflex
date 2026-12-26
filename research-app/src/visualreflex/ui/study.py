@@ -179,7 +179,7 @@ def _results(case):
         text += _section("서로 다른 판단 · 1 ↔ 2", diff)
     if case["decision"]:
         name = "판독 결과 · 보류" if case["status"] in ("conflict", "stale") else "최종 판정"
-        if not case.get("reference_time", {}).get("usable", True):
+        if case.get("clock_order") or not case.get("reference_time", {}).get("usable", True):
             name = "최종 판정 보류 · 촬영 시각"
         text += _pair_summary(case) + _section(name, _fields(case["decision"], case["protocol"]))
     for n, entry in enumerate(entries, 1):

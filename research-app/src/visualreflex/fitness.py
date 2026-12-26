@@ -196,10 +196,10 @@ def _relationships(view, inputs, assignment, checks, distinct_backgrounds):
                 invalid_times.update((part["previous"], part["asset"]))
                 checks.note("overlap", "같은 카메라 촬영의 겹치는 원본입니다. 입력·관측 시간 중복을 확인하세요.",
                             part, blocks=SEQUENCE)
+            if "clock_reversal_from" in part or "clock_reversal_to" in part:
+                invalid_times.add(part["asset"])
             if "clock_reversal_from" in part:
-                invalid_times.update((part["clock_reversal_from"], part["asset"]))
-                checks.note("clock_order", "같은 촬영·카메라의 순번과 공통 시계의 장별 측정 순서가 다릅니다.",
-                            part, blocks=SEQUENCE)
+                checks.note("clock_order", timing.ORDER_WARNING, part, blocks=SEQUENCE)
             if part["relation"] in ("adjacent", "gap"):
                 checks.note("separate_segments", "같은 카메라의 연속 또는 이격된 파일입니다. 재생기는 각 파일에서 초기화합니다.", part)
             segments.append(part)
@@ -311,6 +311,10 @@ def _scan(db, selection, view, current, included, inputs, assignment, checks, cr
                           status=window["status"], clock_id=window["clock_id"],
                           confirmed=window["decision"] is not None, observed_ns=None)
             _reference(window, record, checks, ("false_alarm",))
+            if order := window.get("clock_order"):
+                record["clock_order"] = order
+                if any(other not in inputs for other in order.values()):
+                    checks.note("clock_order", timing.ORDER_WARNING, dict(asset=key, **order), blocks=SEQUENCE)
             details["windows"].append(record)
             if record["confirmed"]:
                 protocols.add(window["protocol_sha256"])
@@ -461,9 +465,9 @@ def fitness(project, selection, *, min_groups=None, min_events=None, min_before_
                     blocks=("replay", *SEQUENCE))
     details = dict(sources=[], events=[], windows=[])
     with project.db() as db:
-        live = View(db)
-        view = View(snapshot=selection) if frozen else live
         inputs = snapshot_inputs(selection) if frozen else selection.inputs
+        live = View(db, stream_inputs=inputs if stats.policy.task == "stream" else ())
+        view = View(snapshot=selection) if frozen else live
         if frozen and stats.policy.task == "stream":
             warnings = warnings + view.log.availability(inputs)[1]
         if frozen and stats.policy.task != "stream":

@@ -206,7 +206,7 @@ def review_export(project: Project, value: dict) -> tuple[Plan, list[str]]:
         from .study import View
         frozen = View(snapshot=value)
         with project.db() as db:
-            live = View(db)
+            live = View(db, stream_inputs=selected)
         changed_evidence = 0
         for asset in sorted(selected):
             a, b = frozen.truth(asset, included), live.truth(asset, included)

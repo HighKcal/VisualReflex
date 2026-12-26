@@ -87,8 +87,9 @@ def _original_span(assets, source, mapping, asset, start, stop):
 class View:
     """Use the same adjudication and drift rules for live work and a frozen release."""
 
-    def __init__(self, db=None, *, snapshot=None, preparing=None):
+    def __init__(self, db=None, *, snapshot=None, preparing=None, stream_inputs=()):
         self.actors = defaultdict(set)
+        self._order_inputs = snapshot.get("stream_inputs", ()) if snapshot is not None else stream_inputs
         if snapshot is not None:
             tables = snapshot["tables"]
             self.log = Ledger(snapshot.get("study", []))
@@ -132,6 +133,7 @@ class View:
         used.update(ref for _, ref in pairs)
         clocks = {k: self.clocks[k] for k in used & self.clocks.keys()}
         self.coverage, self.bad_clocks = _coverage(db, snapshot, self.assets, self.align, pairs, clocks)
+        self._checked_clocks = clocks.keys() - self.bad_clocks.keys()
         self.marked = defaultdict(list)
         self.labels = defaultdict(list)
         self.transferred = defaultdict(list)
@@ -145,6 +147,7 @@ class View:
                     if root != r["asset"]:
                         self.transferred[root].append((key, start, stop))
         self._checked_head = None
+        self._order_head = None
         self._flag_head = None
         self._flags = {}
 
@@ -305,6 +308,29 @@ class View:
             require(window[1] <= mark[0] or mark[1] <= window[0],
                     "같은 촬영의 다른 시점에 시간상 겹칠 수 있는 사건이 있습니다. 일반 구간을 다시 확인하세요.")
 
+    def _ordinary_order(self):
+        """Check related evidence even if the output policy omits one file."""
+        if self._order_head == self.log.head:
+            return self._order
+        spans = {k: list(v) for k, v in self.marked.items() if v}
+        for asset in self._order_inputs:
+            spans.setdefault(asset, [])
+        for row in self.log.active.values():
+            data = row["data"]
+            if not data["label"]:
+                spans.setdefault(row["asset"], []).append((data["start"], data["stop"]))
+        cameras = defaultdict(list)
+        for asset in spans.keys() & self._checked_clocks:
+            source = self.log.source(asset)
+            if source and (start := source["first_ordinal"]) is not None:
+                cameras[camera(source)].append((start, start + self.assets[asset]["frames"], asset))
+        self._order = {}
+        for rows in cameras.values():
+            if len(rows) > 1:
+                self._order.update(timing.clock_order(rows, self.clocks, spans))
+        self._order_head = self.log.head
+        return self._order
+
     def _stream(self, asset):
         meta = self.assets[asset]["meta"]
         return (json.loads(meta) if isinstance(meta, str) else meta)["stream"]
@@ -436,6 +462,9 @@ class View:
         # Keep open and disputed readings blind and available for adjudication.
         if report["status"] in ("agreed", "adjudicated") and not row["data"]["label"]:
             asset = row["asset"]
+            if not blind and (order := self._ordinary_order().get(asset)):
+                report["clock_order"] = order
+                report["reasons"].append(timing.ORDER_WARNING)
             recording, primary = camera(self.log.source(asset))
             try:
                 for other in self.recordings[recording]:
@@ -466,7 +495,7 @@ class View:
             if not diagnostics:
                 # Keep the private stream bytes stable for unaffected releases.
                 report.pop("reference_time", None)
-            if report["status"] not in ("agreed", "adjudicated"):
+            if report["status"] not in ("agreed", "adjudicated") or report.get("clock_order"):
                 report["decision"] = None
             elif paired and not paired["usable"]:
                 report["reference_time_status"] = paired["status"]

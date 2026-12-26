@@ -1,7 +1,7 @@
 """Post-hoc, per-camera timing evidence. Never used as an algorithm input."""
 from __future__ import annotations
 
-from collections import Counter
+from collections import Counter, defaultdict
 from itertools import pairwise
 
 
@@ -188,6 +188,49 @@ def context(timeline, clock, review):
     return report
 
 
+ORDER_WARNING = "같은 촬영·카메라의 순번과 공통 시계의 장별 측정 순서가 다릅니다."
+
+
+def clock_order(rows, clocks, windows=None):
+    """Find *all* files with a reversed lower or upper bound on disjoint spans.
+
+    Sweep in both directions so an intervening reset cannot hide a conflict.
+    Keep one witness per side and asset, not the quadratic set of pairs.
+    """
+    edges = []
+    for start, stop, asset in rows:
+        if not (clock := clocks.get(asset)):
+            continue
+        basis = clock["clock_id"], clock["reference"]
+        samples = clock["rows"]
+        spans = [(0, stop - start)]
+        if windows:
+            spans.extend(windows[asset])
+        for lo, hi in spans:
+            first = next((samples[i] for i in range(lo, hi) if samples[i][2] == "measured"), None)
+            if first is None:
+                continue
+            last = next(samples[i] for i in range(hi-1, lo-1, -1) if samples[i][2] == "measured")
+            # The end of [i, j) must be processed before another start at j.
+            edges.append((start + lo, True, asset, basis, first[3], first[4]))
+            edges.append((start + hi, False, asset, basis, last[3], last[4]))
+
+    edges.sort()
+    found = defaultdict(dict)
+    for reverse, field in ((False, "clock_reversal_from"), (True, "clock_reversal_to")):
+        extreme = {}
+        for _, opening, asset, basis, lower, upper in reversed(edges) if reverse else edges:
+            for side, value in enumerate((lower, upper)):
+                bound = -value if reverse else value
+                old = extreme.get((basis, side))
+                if opening == reverse:
+                    if old is None or bound > old[0]:
+                        extreme[basis, side] = bound, asset
+                elif old and bound <= old[0]:
+                    found[asset][field] = old[1]
+    return dict(found)
+
+
 def segments(rows, clocks):
     """Describe relationships per original camera without quadratic pair enumeration.
 
@@ -195,24 +238,15 @@ def segments(rows, clocks):
     A missing original offset is not a new independent recording.
     """
     end, last = None, None
-    measured = {}
-    for start, stop, asset in sorted(rows):
+    rows = sorted(rows)
+    conflicts = clock_order(rows, clocks)
+    for start, stop, asset in rows:
         relation = "first"
         if end is not None:
             relation = "overlap" if start < end else "adjacent" if start == end else "gap"
         part = dict(asset=asset, previous=last, source_start=start, source_stop=stop,
                     relation=relation, gap_frames=None if end is None else start - end)
-        clock = clocks.get(asset)
-        if clock:
-            key = clock["clock_id"], clock["reference"]
-            stamps = clock["rows"]
-            first = next(r for r in stamps if r[2] == "measured")
-            final = next(r for r in reversed(stamps) if r[2] == "measured")
-            old = measured.get(key)
-            if old and start >= old[0] and (first[3] <= old[1][3] or first[4] <= old[1][4]):
-                part["clock_reversal_from"] = old[2]
-            if old is None or stop > old[0]:
-                measured[key] = stop, final, asset
+        part.update(conflicts.get(asset, {}))
         yield part
         if end is None or stop > end:
             end, last = stop, asset

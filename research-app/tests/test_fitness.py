@@ -6,7 +6,7 @@ from cli_support import CliCase
 from test_cli_batch import jobs
 from test_releases import Workspace
 from test_study import EVIDENCE, NEAR, PROTOCOL, SAFE, SOURCE, recorded
-from visualreflex import footprint, study
+from visualreflex import fitness_time, footprint, study
 from visualreflex.audit import verify_cross_check
 from visualreflex.dataset import Policy, digest, plan
 from visualreflex.duplicates import save_decision
@@ -239,6 +239,67 @@ class FitnessTests(Workspace):
         self.p.save_work(other, "capture", clock)
         with self.assertRaisesRegex(ValueError, "측정된 구간"):
             fitness(self.p, plan(self.p, STREAM))
+
+    def test_order_contradictions_survive_excluding_the_other_file(self):
+        event = self.event(0, recording="take", first_ordinal=0)
+        quiet = self.general(1, recording="take", first_ordinal=12)
+        for name, state in (("로컬", dict(rights="local")), ("대기", dict(rights="pending")),
+                            ("보관", dict(archived=True, rights="allowed"))):
+            self.p.update(event, **state)
+            preview = plan(self.p, STREAM)
+            self.assertEqual(set(preview.inputs), {quiet})
+            live = fitness(self.p, preview)
+            frozen = snapshot(self.p, freeze(self.p, name, preview))
+            window, = study.stream_truth(frozen, quiet)["windows"]
+            self.assertEqual(window["status"], "agreed")
+            self.assertIsNone(window["decision"])
+            self.assertIn("시계", " ".join(window["reasons"]))
+            for result in (live, fitness(self.p, frozen)):
+                self.assertIn("clock_order", result["questions"]["false_alarm"]["blocked_by"])
+                item, = result["details"]["windows"]
+                self.assertIsNone(item["observed_ns"])
+                self.assertFalse(item["confirmed"])
+                self.assertEqual(item["clock_order"]["clock_reversal_from"], event)
+
+    def test_earlier_ordinary_time_held_by_later_unselected_mark_and_rechecked_on_freeze(self):
+        quiet = self.general(0, recording="take", first_ordinal=0)
+        old = snapshot(self.p, freeze(self.p, "일반", plan(self.p, STREAM)))
+        event = self.source(1, recording="take", first_ordinal=12)
+        selected = plan(self.p, STREAM)
+        report = fitness(self.p, selected)
+        self.assertFalse(report["details"]["windows"][0]["confirmed"])
+        version = snapshot(self.p, freeze(self.p, "미작업도 입력에 포함", selected))
+        self.assertIsNone(study.stream_truth(version, quiet)["windows"][0]["decision"])
+        self.assertTrue(fitness(self.p, version)["catalog"]["eligible"])
+        self.p.update(event, rights="pending")
+        self.assertTrue(fitness(self.p, plan(self.p, STREAM))["questions"]["false_alarm"]["meets_checks"])
+        self.book.save(event, Label("E", "공", "표적", 1, 9), "QA")
+        self.assertFalse(fitness(self.p, old)["catalog"]["eligible"])
+        quiet_case, = study.cases(self.p, asset=quiet)
+        self.assertEqual(quiet_case["clock_order"]["clock_reversal_to"], event)
+        self.assertNotIn("clock_order", study.cases(self.p, asset=quiet, blind=True)[0])
+        self.assertIsNone(fitness(self.p, plan(self.p, STREAM))["details"]["windows"][0]["observed_ns"])
+        clock = measured(self.p, event)
+        for row in clock["rows"]:
+            # Overlapping uncertainty alone does not reverse either bound.
+            row[3] += 11*MS + 1
+            row[4] += 11*MS + 1
+        clock.pop("sha256")
+        clock["sha256"] = digest(clock)
+        self.p.save_work(event, "capture", clock)
+        self.assertTrue(fitness(self.p, plan(self.p, STREAM))["questions"]["false_alarm"]["meets_checks"])
+
+    def test_clock_order_marks_all_involved_files_in_both_directions(self):
+        rows = [(i*12, (i+1)*12, i) for i in range(4)]
+        for starts in ((0, -5, 7, 20), (0, 12, 3, 25)):
+            clocks = {k: dict(clock_id="1", reference="exposure_start",
+                              rows=[[i, None, "measured", (a+i)*20, (a+i)*20+10] for i in range(12)])
+                      for k, a in enumerate(starts)}
+            parts = list(fitness_time.segments(rows, clocks))
+            affected = [p["asset"] for p in parts if "clock_reversal_to" in p or "clock_reversal_from" in p]
+            self.assertEqual(affected, [0, 1, 2])
+        clocks[2]["clock_id"] = "unrelated"
+        self.assertFalse(any("clock_reversal_from" in p for p in fitness_time.segments(rows, clocks)))
 
     def test_hold_for_new_draft_or_group_merge_keeps_original_counts(self):
         a = self.event(1)
