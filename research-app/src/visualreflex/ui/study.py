@@ -7,15 +7,18 @@ from html import escape
 
 from PySide6.QtCore import QSignalBlocker, Qt, QTimer
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QDialog, QFormLayout, QLineEdit, QMessageBox, QPlainTextEdit,
-    QScrollArea, QSizePolicy, QTabWidget, QTextBrowser, QVBoxLayout, QWidget,
+    QCheckBox, QComboBox, QDialog, QFormLayout, QGridLayout, QLineEdit, QMessageBox,
+    QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy, QTabWidget, QTextBrowser,
+    QVBoxLayout, QWidget,
 )
 
 from .. import study
+from ..capture import REFERENCE, STATUS, validate_capture
 from ..labels import OUTCOMES, RISKS
 from ..media import check_files, file_identity
 from ..project import Conflict, IntegrityError, Project
 from ..study_log import validate_answer
+from ..timing import Sync, clock
 from .compare import _Position
 from .controls import FrameView
 from .guide import context_help
@@ -39,6 +42,63 @@ _CHOICES = {
 
 def _interval(start, stop):
     return f"{start + 1}~{stop}장  ·  저장 [{start}, {stop})"
+
+
+class _CaptureReadout(QPushButton):
+    """Keep exact sensor values reachable without shrinking the video to fit them."""
+
+    def __init__(self, source, pause):
+        super().__init__()
+        self.setAutoDefault(False)
+        self.setProperty("flatTool", True)
+        self.setStyleSheet("text-align:left; padding:2px 5px; min-height:16px; font-size:12px")
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        self.source = source
+        self.summary = self.value = self.details = ""
+        self.clicked.connect(pause)
+        self.clicked.connect(self._details)
+
+    def show_record(self, capture, ordinal, *, stale=False):
+        self.value = self.details = ""
+        self.summary = ("근거 변경" if stale else "기록 없음") if ordinal is not None else ""
+        if capture is not None and ordinal is not None:
+            _, _, status, lower, upper, _ = capture["rows"][ordinal]
+            self.summary = STATUS[status]
+            if status == "measured":
+                self.value = f"실측 [{lower}, {upper}) ns"
+            self.details = (f'{self.source} · {ordinal + 1}장 (순번 {ordinal})\n시계 ID · {capture["clock_id"]}\n'
+                            f'기준 · {REFERENCE[capture["reference"]]}\n{self.value or self.summary}')
+        self.setEnabled(bool(self.details))
+        tips = "<br>".join(escape(self.details).splitlines())
+        self.setToolTip(f"<p>{tips}</p>" if tips else "")
+        self.setAccessibleName(self.details or (f"촬영 시계 · {self.summary}" if self.summary else ""))
+        self.setVisible(ordinal is not None)
+        self._update_text()
+
+    def show_pending(self):
+        self.summary = "읽는 중"
+        self.value = self.details = ""
+        self.setToolTip("")
+        self.setAccessibleName("촬영 시계 · 읽는 중")
+        self.setEnabled(False)
+        self._update_text()
+
+    def _update_text(self):
+        if self.value and self.fontMetrics().horizontalAdvance(self.value) + 12 <= self.width():
+            self.setText(self.value)
+        else:
+            self.setText(f"촬영 시계 · {self.summary}" if self.summary else "")
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._update_text()
+
+    def _details(self):
+        box = QMessageBox(QMessageBox.Information, "촬영 시계", "", QMessageBox.Ok, self)
+        box.setTextFormat(Qt.PlainText)
+        box.setText(self.details)
+        box.exec()
+        box.deleteLater()
 
 
 def _fields(answer):
@@ -74,8 +134,8 @@ def _brief(case, queried):
         "참조 영상 ID": e["reference"] or "없음", "자료 SHA-256": e["sha256"] or "없음",
         "시계 ID": case["clock_id"] or "없음", "원본 ID": case["asset"], "의뢰 ID": case["id"],
         "목록 조회": queried,
-    }) + "<p>외부 자료는 ID와 지문을 대조해 별도로 확인하세요. 조회 시점 이후의 변경, "
-         "다른 시점과의 동기, 자료의 진위는 보장하지 않습니다.</p>")
+    }) + "<p>복수 시점은 저장된 표시 시간 대응으로 함께 재생합니다. 각 시점의 촬영 시계는 별도로 확인하세요. "
+         "외부 자료는 ID와 지문을 대조해 별도로 확인하세요.</p>")
 
 
 def _results(case):
@@ -107,6 +167,9 @@ class StudyDialog(QDialog):
         self.worker = FrameWorker(self)
         self.worker.ready.connect(self._decoded)
         self.worker.failed.connect(self._failed)
+        self.reference_worker = FrameWorker(self)
+        self.reference_worker.ready.connect(self._reference_decoded)
+        self.reference_worker.failed.connect(self._failed)
         self.setWindowTitle("독립 판독과 조정 · VisualReflex Studio")
         fit_window(self, 1190, 720)
         context_help(self, "READING.md", self._pause)
@@ -142,24 +205,52 @@ class StudyDialog(QDialog):
         layout.addWidget(body, 1)
         layout.addWidget(foot)
         self.worker.start()
+        self.reference_worker.start()
         self._load()
 
     def _stage(self):
         self.view = FrameView()
+        self.reference_view = FrameView()
         self.view.setFocusPolicy(Qt.StrongFocus)
+        self.reference_view.setFocusPolicy(Qt.StrongFocus)
+        self.view.setAccessibleName("주 시점 원본 화면")
+        self.reference_view.setAccessibleName("참조 시점 원본 화면")
+        self.primary_title, self.reference_title = label("", "section"), label("", "section")
+        for item in (self.primary_title, self.reference_title):
+            item.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        self.primary_clock = _CaptureReadout("주 시점", self._pause)
+        self.reference_clock = _CaptureReadout("참조 시점", self._pause)
+        panels = QWidget()
+        self.panels = pad(QGridLayout(panels), 0, 6)
+        self.panels.setHorizontalSpacing(10)
+        self.panels.setRowStretch(1, 1)
+        self.panels.setColumnStretch(0, 1)
+        for n, (left, right) in enumerate(((self.primary_title, self.reference_title), (self.view, self.reference_view),
+                                           (self.primary_clock, self.reference_clock))):
+            self.panels.addWidget(left, n, 0)
+            self.panels.addWidget(right, n, 1)
         self.interval = label("", "section")
         self.progress = label("", "muted")
         self.position = _Position("장")
         self.position.seek.connect(self.seek)
         self.play = button("", self._toggle, graphic="play", tip="구간 재생 / 정지  Space")
-        self.fit = button("", lambda: self.view.set_zoom(0), graphic="focus", tip="화면 맞춤  F")
+        self.fit = button("", self._fit_views, graphic="focus", tip="화면 맞춤  F")
         nav = row(button("첫 장", lambda: self.seek(self.case["start"])), None,
                   button("", lambda: self.seek(self.cursor - 1), graphic="prev", tip="이전 장  ←"),
                   self.play, button("", lambda: self.seek(self.cursor + 1), graphic="next", tip="다음 장  →"),
                   None, button("끝 장", lambda: self.seek(self.case["stop"] - 1)), self.fit)
-        stage = row(self.interval, self.view, self.progress, self.position, nav, vertical=True)
+        stage = row(self.interval, panels, self.progress, self.position, nav, vertical=True)
         stage.layout().setStretch(1, 1)
         return stage
+
+    def _fit_views(self):
+        self.view.set_zoom(0)
+        self.reference_view.set_zoom(0)
+
+    def _show_reference(self, enabled):
+        for item in (self.primary_title, self.reference_title, self.reference_view):
+            item.setVisible(enabled)
+        self.panels.setColumnStretch(1, int(enabled))
 
     def _form(self):
         page, widget = QScrollArea(), QWidget()
@@ -254,12 +345,15 @@ class StudyDialog(QDialog):
         self._pause()
         self.token += 1
         self.worker.request(self.token, None, None, 0)
+        self.reference_worker.request(self.token, None, None, 0)
         self.last = self.catalog.currentIndex()
         self.case = case
+        self.reference = self.capture = self.reference_capture = self.review = None
         self.stage.setEnabled(False)
         self.position.hide()
-        self.view.set_frame(None)
-        self.view.set_zoom(0)
+        self._clear_views()
+        self._fit_views()
+        self._show_reference(False)
         self.interval.clear()
         self.progress.clear()
         self.brief.clear()
@@ -293,15 +387,22 @@ class StudyDialog(QDialog):
         }.get(state, _STATE[state] + " · 읽기 전용"))
         try:
             if state not in ("pending", "single"):
-                current = self._current(case, blind=False)
-                self.results.setHtml(_results(current))
-                self.tabs.setTabEnabled(2, True)
-                self.tabs.setCurrentIndex(2)
+                self.review = self._current(case, blind=False)
             self.index = self.project.index(case["asset"])
             self.index.timeline.check(case["start"], case["stop"])
             self.path = self.project.path(case["asset"])
             self.stamp = {self.path: file_identity(self.path)}
             self.view.set_aspect(float(Fraction(self.index.meta["sar"])))
+            ref = case["evidence"]["reference"]
+            if state != "stale":
+                self.capture = self._capture(case["asset"], self.index)
+                if (self.capture or {}).get("clock_id") != case["clock_id"]:
+                    raise Conflict("촬영 시계가 바뀌었습니다.")
+                if ref:
+                    self._open_reference(ref)
+                if ref or self.capture:
+                    self._current(case, blind=True)
+            self._show_reference(bool(ref))
         except Exception:
             self.note.setText("의뢰나 원본을 확인할 수 없습니다. 자료를 점검한 뒤 새로 고침을 누르세요.")
             return
@@ -311,6 +412,28 @@ class StudyDialog(QDialog):
         self._conditions()
         self.seek(case["start"])
         self.view.setFocus()
+
+    def _capture(self, asset, index):
+        record = self.project.work(asset, "capture")
+        if record is not None:
+            validate_capture(self.project.asset(asset), index, record)
+        return record
+
+    def _open_reference(self, asset):
+        index = self.project.index(asset)
+        path = self.project.path(asset)
+        left, right = self.index.timeline, index.timeline
+        pairs = self.project.alignment(self.case["asset"], asset)
+        if not pairs or any(not (0 <= x < len(left) and 0 <= y < len(right)) for x, y in pairs):
+            raise ValueError("참조 시점의 표시 시간 대응을 확인하세요.")
+        sync = Sync.fit((left.times[x], right.times[y]) for x, y in pairs)
+        a, b = self.case["start"], self.case["stop"]
+        if right.at(sync(left.times[a])) is None or right.at(sync(left.times[b - 1])) is None:
+            raise ValueError("의뢰 구간 전체에 참조 시점의 대응 장이 필요합니다.")
+        self.reference_capture = self._capture(asset, index)
+        self.stamp[path] = file_identity(path)
+        self.reference_view.set_aspect(float(Fraction(index.meta["sar"])))
+        self.reference = index, path, sync
 
     def _current(self, case, *, blind):
         items = study.cases(self.project, asset=case["asset"], blind=blind)
@@ -330,7 +453,7 @@ class StudyDialog(QDialog):
         self.choices["passage"].setEnabled(clear and measured)
         self.choices["anchor_kind"].setEnabled(danger)
         self.direction.setEnabled(measured)
-        clock = measured and bool(self.case["clock_id"])
+        clock = measured and self.capture is not None
         for key, enabled in (("contact", hit), ("anchor", anchor), ("anchor_ns", anchor and clock)):
             for field in self.numbers[key]:
                 field.setEnabled(enabled)
@@ -373,18 +496,55 @@ class StudyDialog(QDialog):
         self.ready = False
         self._availability()
         self.progress.setText(f"{ordinal + 1}장 읽는 중…")
+        self.primary_clock.show_pending()
+        self.reference_clock.show_pending()
+        self.position.time.clear()
+        self.position.pts.clear()
+        self.position.pts.setToolTip("")
+        self.reference_title.setToolTip("")
+        self.primary_rgb = self.reference_rgb = self.reference_ordinal = None
+        if self.reference:
+            index, path, sync = self.reference
+            self.reference_ordinal = index.timeline.at(sync(self.index.timeline.times[ordinal]))
+            if self.reference_ordinal is not None:
+                self.reference_worker.request(self.token, path, index, self.reference_ordinal)
+            else:
+                self.reference_worker.request(self.token, None, None, 0)
         self.worker.request(self.token, self.path, self.index, ordinal)
 
     def _decoded(self, token, i, rgb):
-        if token != self.token:
+        if token == self.token:
+            self.primary_rgb = rgb
+            self._show_pair(i)
+
+    def _reference_decoded(self, token, _i, rgb):
+        if token == self.token:
+            self.reference_rgb = rgb
+            self._show_pair(self.cursor)
+
+    def _show_pair(self, i):
+        j = self.reference_ordinal
+        if self.primary_rgb is None or (j is not None and self.reference_rgb is None):
             return
         try:
             check_files(self.stamp)
         except (OSError, ValueError):
-            self._failed(token, "")
+            self._failed(self.token, "")
             return
         self.ready = True
-        self.view.set_frame(rgb)
+        self.view.set_frame(self.primary_rgb)
+        self.reference_view.set_frame(self.reference_rgb)
+        self.primary_title.setText(f"주 시점 · {i + 1}장")
+        self.primary_clock.show_record(self.capture, i, stale=self.case["status"] == "stale")
+        if j is None:
+            reason = "대응 없음" if self.reference else "근거 변경"
+            self.reference_title.setText("참조 · " + reason)
+            self.reference_title.setToolTip("")
+        else:
+            elapsed = clock(self.reference[0].timeline.times[j])
+            self.reference_title.setText(f"참조 시점 · {j + 1}장")
+            self.reference_title.setToolTip(f"상대 표시 시각 {elapsed}")
+        self.reference_clock.show_record(self.reference_capture, j)
         t = self.index.timeline
         self.position.show_frame(t, i)
         self.position.show()
@@ -394,19 +554,40 @@ class StudyDialog(QDialog):
             self.visited.add(i)
         self.progress.setText(f'{"의뢰 안" if inside else "의뢰 밖"}  ·  순번 {i}  ·  '
                               f'이 창에서 읽은 구간 {len(self.visited)} / {b-a}장')
+        if self.review is not None:
+            self.results.setHtml(_results(self.review))
+            self.review = None
+            self.tabs.setTabEnabled(2, True)
+            self.tabs.setCurrentIndex(2)
         self._availability()
         if self.playing:
             self.timer.start(max(1, min(2_000_000_000, round((t.boundary(i + 1) - t.times[i]) * 1000))))
 
     def _failed(self, token, message):
         if token == self.token:
+            self.token += 1
+            self.worker.request(self.token, None, None, 0)
+            self.reference_worker.request(self.token, None, None, 0)
             self.ready = False
             self._pause()
             self.stage.setEnabled(False)
             self.position.hide()
             self.confirm.setChecked(False)
-            self.view.set_frame(None)
+            self._clear_views()
+            self.review = None
+            self.results.clear()
+            self.tabs.setTabEnabled(2, False)
             self.progress.setText("원본 변경 또는 읽기 실패 · 원본 확인 후 새로 고침")
+
+    def _clear_views(self):
+        self.primary_rgb = self.reference_rgb = None
+        self.view.set_frame(None)
+        self.reference_view.set_frame(None)
+        self.primary_title.clear()
+        self.reference_title.clear()
+        self.reference_title.setToolTip("")
+        self.primary_clock.show_record(None, None)
+        self.reference_clock.show_record(None, None)
 
     def keyPressEvent(self, event):
         if self.stage.isEnabled() and event.modifiers() == Qt.NoModifier:
@@ -495,4 +676,5 @@ class StudyDialog(QDialog):
             self._pause()
             self.token += 1
             self.worker.stop()
+            self.reference_worker.stop()
             super().done(result)

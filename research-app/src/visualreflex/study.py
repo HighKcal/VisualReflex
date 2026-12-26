@@ -143,8 +143,10 @@ class View:
                     and (primary["sha256"], self._stream(asset)) != (secondary["sha256"], self._stream(ref)),
                     "다른 시점의 참조용 원본이 필요합니다.")
             require(pairs, "복수 시점은 공통 시각의 대응 쌍을 먼저 저장하세요. sync set")
-            require(camera(self.log.source(asset))[1] != camera(self.log.source(ref))[1],
-                    "복수 시점은 서로 다른 카메라 ID와 자료를 지정하세요.")
+            take, primary_camera = camera(self.log.source(asset))
+            other, reference_camera = camera(self.log.source(ref))
+            require(take == other and primary_camera != reference_camera,
+                    "복수 시점은 같은 촬영 묶음의 서로 다른 카메라 ID와 자료를 지정하세요.")
             start, stop = self.coverage[asset, ref]
             require(start <= lo and hi <= stop,
                     f"동기화한 참조 화면은 주 영상 순번 [{start}, {stop})에만 대응합니다. 의뢰 전 구간을 확인하세요.")

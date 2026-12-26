@@ -74,7 +74,7 @@ class ReadingTests(unittest.TestCase):
         def finish():
             with patch.object(d, "_discard", return_value=True):
                 d.reject()
-            self.assertFalse(d.worker.isRunning())
+            self.assertFalse(d.worker.isRunning() or d.reference_worker.isRunning())
             d.deleteLater()
             self.app.processEvents()
 
@@ -172,6 +172,7 @@ class ReadingTests(unittest.TestCase):
             d = self.app.activeModalWidget()
             try:
                 if isinstance(d, ui.StudyDialog):
+                    w._update()  # A queued viewer update can arrive while the workspace is covered.
                     observed.append((w.workspace.isVisible(), w.windowTitle()))
                     d.activateWindow()
                     self.app.processEvents()
@@ -297,14 +298,7 @@ class ReadingTests(unittest.TestCase):
 
     def test_exact_sensor_bounds_and_disallowed_ordinary_result(self):
         epoch = 2**60 + 1
-        info, idx = self.p.asset(self.a), self.p.index(self.a)
-        clock = dict(version=1, source_sha256=info["sha256"], stream=idx.meta["stream"],
-                     time_base=str(idx.timeline.base), clock_id="A07", reference="exposure_start",
-                     rows=[[i, t.pts, "measured", epoch + i * 10, epoch + i * 10 + 7, "모의"]
-                           for i, t in enumerate(idx.timeline.stamps)])
-        clock["sha256"] = digest(clock)
-        validate_capture(info, idx, clock)
-        self.p.save_work(self.a, "capture", clock)
+        self.capture(self.a, epoch, "A07")
         self.prepare()
         d = self.dialog()
         bounds = [epoch + 21, epoch + 25]
@@ -323,6 +317,153 @@ class ReadingTests(unittest.TestCase):
         self.assertEqual(case["readings"][0]["answer"]["anchor_ns"], bounds)
         self.assertIn("보류", d.results.toPlainText())
         self.assertIn(f"[{bounds[0]}, {bounds[1]}) ns", d.results.toPlainText())
+
+    def capture(self, asset, epoch, clock_id, *, unknown=None, missing=None):
+        info, idx = self.p.asset(asset), self.p.index(asset)
+        rows = []
+        for i, stamp in enumerate(idx.timeline.stamps):
+            status = "unknown" if i == unknown else "missing" if i == missing else "measured"
+            lower, upper = (epoch + i * 10, epoch + i * 10 + 7) if status == "measured" else (None, None)
+            rows.append([i, stamp.pts, status, lower, upper, "숨길 외부 자료 메모"])
+        clock = dict(version=1, source_sha256=info["sha256"], stream=idx.meta["stream"],
+                     time_base=str(idx.timeline.base), clock_id=clock_id, reference="exposure_start", rows=rows)
+        clock["sha256"] = digest(clock)
+        validate_capture(info, idx, clock)
+        self.p.save_work(asset, "capture", clock)
+
+    def multiview(self):
+        self.p.update(self.a, origin="recording")
+        path = self.p.root.parent / "숨길 참조 파일.mov"
+        movie(path, 9, variant=7)
+        ref = self.p.import_video(path)
+        self.p.update(ref, origin="recording", role="reference")
+        self.p.save_mark(ref, "숨길 참조 구간", 0, 4, "숨길 구간 메모")
+        study.register_source(self.p, ref, "자료 관리자", dict(self.source, camera="B"))
+        self.p.align(self.a, ref, [[4, 0], [8, 4]])
+        evidence = dict(self.evidence, kind="multiview", reference=ref)
+        return ref, evidence
+
+    def test_multiview_frames_and_clock_follow_primary_with_blind_context(self):
+        ref, evidence = self.multiview()
+        epoch = 2**60 + 1
+        self.capture(self.a, epoch, "A07")
+        self.capture(ref, -epoch, "B07", unknown=1, missing=2)
+        case = study.prepare_case(self.p, self.a, "의뢰자", self.protocol, evidence, start=4, stop=8)
+        study.record_reading(self.p, case["id"], "숨길 다른 판독자", dict(ANSWER, reason="숨길 다른 답"))
+        d = self.dialog()
+        self.assertEqual(d.case["status"], "single")
+        self.assertFalse(d.case["readings"] or d.case["decision"])
+        self.assertFalse(d.results.toPlainText() or d.tabs.isTabEnabled(2))
+        np.testing.assert_array_equal(d.view._rgb, sample(4))
+        np.testing.assert_array_equal(d.reference_view._rgb, sample(0, variant=7))
+        self.assertIn("표시 시각 00:00:00.000", d.reference_title.toolTip())
+        self.assertIn(f"[{epoch + 40}, {epoch + 47}) ns", d.primary_clock.toolTip())
+        self.assertIn(f"[{-epoch}, {-epoch + 7}) ns", d.reference_clock.toolTip())
+        self.assertIn("B07", d.reference_clock.toolTip())
+        self.assertIsNone(d.reference_view._box)
+        shown = (d.brief.toPlainText() + d.catalog.currentText() + d.note.text() + d.windowTitle()
+                 + d.primary_title.text() + d.primary_clock.text() + d.reference_title.text() + d.reference_clock.text())
+        for secret in ("답을 암시하는 이름", "숨길 참조 파일", "숨길 참조 구간", "숨길 구간 메모",
+                       "숨길 외부 자료 메모", "숨길 다른 판독자", "숨길 다른 답"):
+            self.assertNotIn(secret, shown)
+
+        d.resize(674, 430)
+        self.app.processEvents()
+        self.assertEqual(d.size().toTuple(), (674, 430))
+        for view in (d.view, d.reference_view):
+            self.assertTrue(view.isVisible())
+            self.assertGreater(view.width(), 100)
+            self.assertGreater(view.height(), 90)
+        self.assertIn("측정됨", d.reference_clock.text())
+        self.assertTrue(d.rect().contains(d.submit.mapTo(d, d.submit.rect().bottomRight())))
+        d.play.click()
+        self.wait(lambda: d.playing and d.ready)
+        modal = []
+
+        def read_clock():
+            box = self.app.activeModalWidget()
+            if isinstance(box, QMessageBox):
+                modal.append((box.text(), d.playing or d.timer.isActive()))
+                box.accept()
+
+        QTimer.singleShot(0, read_clock)
+        d.reference_clock.click()
+        self.assertEqual(len(modal), 1)
+        self.assertIn("참조 시점 · 1장 (순번 0)", modal[0][0])
+        self.assertIn(f"[{-epoch}, {-epoch + 7}) ns", modal[0][0])
+        self.assertFalse(modal[0][1])
+
+        d.seek(5)
+        self.assertFalse(d.ready)
+        self.assertFalse(d.position.time.text() or d.position.pts.text() or d.reference_title.toolTip())
+        for readout in (d.primary_clock, d.reference_clock):
+            self.assertFalse(readout.isEnabled() or readout.toolTip() or readout.details)
+        self.wait(lambda: d.ready and d.cursor == 5)
+        self.assertIn("미상", d.reference_clock.text())
+        d.seek(4)
+        self.wait(lambda: d.ready and d.cursor == 4)
+        d.reference_view.setFocus()
+        for ordinal, state in ((5, "미상"), (6, "기록 누락")):
+            old = d.token
+            QTest.keyClick(d.reference_view, Qt.Key_Right)
+            d._reference_decoded(old, 0, sample(0, variant=7))
+            self.wait(lambda: d.ready and d.cursor == ordinal)
+            np.testing.assert_array_equal(d.reference_view._rgb, sample(ordinal - 4, variant=7))
+            self.assertIn(state, d.reference_clock.text())
+            self.assertNotIn(" ns", d.reference_clock.text())
+
+        d.position.spin.setValue(4)
+        self.wait(lambda: d.ready and d.cursor == 3)
+        self.assertIn("의뢰 밖", d.progress.text())
+        self.assertIn("대응 없음", d.reference_title.text())
+        self.assertIsNone(d.reference_view._rgb)
+        self.assertFalse(d.reference_clock.text() or d.reference_clock.toolTip())
+        QTest.keyClick(d.view, Qt.Key_Space)
+        self.wait(lambda: not d.playing and d.ready and d.cursor == 7)
+        self.assertEqual(d.visited, set(range(4, 8)))
+        np.testing.assert_array_equal(d.reference_view._rgb, sample(3, variant=7))
+
+    def test_multiview_ref_change_stops_playback_and_clears_both_views(self):
+        ref, evidence = self.multiview()
+        study.prepare_case(self.p, self.a, "의뢰자", self.protocol, evidence, start=4, stop=8)
+        d = self.dialog()
+        self.assertIn("기록 없음", d.reference_clock.text())
+        self.fill(d)
+        self.p.path(ref).touch()
+        d.play.click()
+        self.wait(lambda: not d.stage.isEnabled())
+        self.assertFalse(d.playing or d.ready or d.submit.isEnabled() or d.confirm.isChecked())
+        for view in (d.view, d.reference_view):
+            self.assertIsNone(view._rgb)
+        self.assertFalse(d.primary_clock.text() or d.reference_clock.text())
+        self.assertEqual(study.cases(self.p)[0]["status"], "pending")
+
+    def test_stale_multiview_cannot_show_new_alignment_or_clock(self):
+        ref, evidence = self.multiview()
+        self.capture(self.a, 100, "A07")
+        self.capture(ref, 1000, "B07")
+        study.prepare_case(self.p, self.a, "의뢰자", self.protocol, evidence, start=4, stop=8)
+        self.p.align(self.a, ref, [[4, 1], [8, 5]])
+        d = self.dialog()
+        self.assertEqual(d.case["status"], "stale")
+        self.assertFalse(d.tabs.isTabEnabled(1) or d.submit.isEnabled())
+        self.assertIn("근거 변경", d.reference_title.text())
+        self.assertIsNone(d.reference_view._rgb)
+        self.assertFalse(d.reference_clock.text())
+        self.assertNotIn(" ns", d.primary_clock.text())
+
+    def test_failed_reference_hides_previous_decision(self):
+        ref, evidence = self.multiview()
+        case = study.prepare_case(self.p, self.a, "의뢰자", self.protocol, evidence, start=4, stop=8)
+        for actor in ("첫 사람", "둘째 사람"):
+            study.record_reading(self.p, case["id"], actor,
+                                 dict(ANSWER, outcome="clear", risk="safe", reason="이전 국소 판정"))
+        d = self.dialog()
+        self.assertIn("최종 판정", d.results.toPlainText())
+        self.p.path(ref).touch()
+        d.seek(5)
+        self.wait(lambda: not d.stage.isEnabled())
+        self.assertFalse(d.tabs.isTabEnabled(2) or d.results.toPlainText())
 
     def test_replaced_video_and_late_frame_cannot_be_read_as_current(self):
         self.prepare()

@@ -204,6 +204,10 @@ class StudyTests(Workspace):
         self.p.align(a, b, [[0, 11]])
         with self.assertRaisesRegex(ValueError, "카메라"):
             prepare()
+        card = study.register_source(self.p, b, "op", dict(SOURCE, recording="다른 촬영", camera="B"),
+                                     previous=card["id"])
+        with self.assertRaisesRegex(ValueError, "촬영 묶음"):
+            prepare()
         study.register_source(self.p, b, "op", dict(SOURCE, camera="B"), previous=card["id"])
         with self.assertRaisesRegex(ValueError, "참조 화면"):
             prepare()
