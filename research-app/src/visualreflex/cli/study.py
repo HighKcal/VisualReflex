@@ -178,7 +178,9 @@ def cases(ctx, args):
                                                      "reference_time_status"))
                            for r in result["items"]]
     return dict(result, counts_before_status=counts,
-                scope="판독·조정은 Studio의 Shift+A에서 사람만 진행합니다. 기존 승인과 별도입니다.")
+                scope="판독·조정은 Studio의 Shift+A에서 사람만 진행합니다. 기존 승인과 별도입니다. "
+                      "decision은 의뢰의 판독값입니다. 판본별 입력과 평가 보류는 "
+                      "dataset fitness --version ID --details에서 confirmed와 사유를 확인하세요.")
 
 
 def history(ctx, args):

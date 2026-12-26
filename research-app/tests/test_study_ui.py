@@ -410,6 +410,34 @@ class ReadingTests(unittest.TestCase):
         self.assertIn("두 판독 일치", d.results.toPlainText())
         self.assertIn("최종 판정 보류 · 촬영 시각", d.results.toPlainText())
 
+    def test_conflicting_camera_candidates_are_in_results_only(self):
+        path = self.p.root.parent / "side.mov"
+        movie(path, 9, variant=2)
+        side = self.p.import_video(path)
+        self.p.update(side, origin="simulation")
+        study.register_source(self.p, side, "관리", dict(self.source, camera="B"))
+        book = LabelBook(self.p)
+        for asset, i in ((self.a, 3), (side, 7)):
+            self.capture(asset, 0, "공통")
+            label = Label("E", "공", self.protocol["target"], 0, 9, first_seen=0, contact=(i, i+1),
+                          risk="danger", outcome="hit", evidence="simulation", coverage="full",
+                          intervention="none", criterion=self.protocol["risk_rule"], basis="모의")
+            r = book.save(asset, label, "작성")
+            r = book.transition(r.id, r.rev, "submitted", "작성")
+            r = book.transition(r.id, r.rev, "approved", "검수")
+            case = study.prepare_case(self.p, asset, "관리", self.protocol, self.evidence,
+                                      label=r.id, revision=r.rev)
+            answer = dict(ANSWER, outcome="hit", risk="danger", first_seen=0, contact=[i, i+1],
+                          anchor=[i, i+1], anchor_kind="contact", reason="모의")
+            for who in ("첫 사람", "둘째 사람"):
+                study.record_reading(self.p, case["id"], who, answer)
+        d = self.dialog(asset=self.a)
+        self.assertNotIn("촬영 시각 후보", d.brief.toPlainText())
+        result = d.results.toPlainText()
+        self.assertIn("촬영 시각 후보 · 평가 보류", result)
+        self.assertIn("[30, 37) ns", result)
+        self.assertNotIn("[70, 77) ns", result)
+
     def test_anchor_time_diagnostics_only_in_the_unblinded_result(self):
         ref, evidence = self.multiview()
         self.capture(self.a, 0, "same")

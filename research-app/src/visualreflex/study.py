@@ -389,7 +389,7 @@ class View:
         clock = self.clocks[report["asset"]]
         critical = {}
         if report["evidence"]["reference"]:
-            paired = self._reference_time(report, answer)
+            paired = report.get("reference_time") or self._reference_time(report, answer)
             if paired["usable"]:
                 critical = paired["critical"]
         for field in ("contact", "anchor"):
@@ -401,7 +401,8 @@ class View:
                 ranges.append(critical[field]["reference_ns"])
             if answer["anchor_ns"] and (field == "anchor" or answer["anchor_kind"] == "contact"):
                 ranges.append(answer["anchor_ns"])
-            yield field, timing.common_span(ranges)
+            common = timing.common_span(ranges)
+            yield field, dict(interval=span, primary_ns=primary, constrained_ns=list(common) if common else None)
 
     def _inconsistent(self):
         # Compare only completed decisions about the same subject, target and
@@ -449,8 +450,8 @@ class View:
                 continue
             by_field = defaultdict(dict)
             for report in reports:
-                for field, span in self._event_times(report):
-                    by_field[field][report["id"]] = span
+                for field, candidate in self._event_times(report):
+                    by_field[field][report["id"]] = candidate["constrained_ns"]
             for field, rows in by_field.items():
                 if len(rows) > 1 and (None in rows.values() or not timing.common_span(rows.values())):
                     what = "접촉 후보" if field == "contact" else "위험 기준"
@@ -487,6 +488,12 @@ class View:
             if not blind and answer is None and report["label"]:
                 answer = self.latest[report["label"]]["data"]
             report["reference_time"] = self._reference_time(report, answer)
+        if (not blind and report["status"] == "conflict" and report["label"] and report["decision"]
+                and (clock := self.clocks.get(row["asset"]))):
+            candidates = dict(self._event_times(report))
+            if candidates:
+                report["time_candidates"] = dict(clock_id=clock["clock_id"], reference=clock["reference"],
+                                                 **candidates)
         return report
 
     def truth(self, asset, included, *, diagnostics=False):
@@ -498,6 +505,7 @@ class View:
             if not diagnostics:
                 # Keep the private stream bytes stable for unaffected releases.
                 report.pop("reference_time", None)
+                report.pop("time_candidates", None)
             if report["status"] not in ("agreed", "adjudicated") or report.get("clock_order"):
                 report["decision"] = None
             elif paired and not paired["usable"]:

@@ -66,6 +66,8 @@ p="$d/practice.vrstudio"
 - `max_abs_delta_ns`와 `worst_pair`는 측정된 쌍의 최대 시차 상한과 그 첫 쌍이다. `critical.contact`와 `critical.anchor`는 후보별 주·참조 순번 범위, 실측 범위, 중첩 여부와 보류 쌍 수다. `issues`가 비어도 별도 기준 시각과 겹치지 않으면 `mismatch`다. 별도 위험 기준이 있으면 `critical.anchor.anchor_ns`를 `primary_ns` 및 `reference_ns`와 대조한다. 세 범위에 공통 시각이 있어야 한다.
 - 기본 응답의 `findings.reference_time_mismatch.examples`에서 `critical_mismatches`가 `["anchor"]`면 위험 기준 범위에서만 중첩이 실패했다. 장별 사유는 `issues`, 허용 시차는 `max_pair_skew_ns`에 따로 표시한다. `--summary`는 건수만 준다. `--details`를 쓰면 `details.events[].reference_time`에서 범위를 직접 확인할 수 있다.
 - 별개 입력으로 의뢰한 [같은 사건의 판정](STUDY.md)도 함께 본다. `review_conflict`는 승인과의 충돌 또는 다른 의뢰와의 모순을 포함한다. `details.events[].reasons`와 `study cases`의 사유에서 촬영 시각이 맞지 않는 사례를 확인한다. 한 의뢰의 `reference_time`이 정상이거나 참조 영상이 없어도 발생할 수 있다.
+- `details.events[].confirmed`는 연속 출력에서 해당 독립 판독의 `review.decision`을 제공할 수 있는지 나타낸다. 거짓이면 승인 주석의 `risk`와 `outcome`을 독립 판정으로 사용하지 않는다. 참이어도 방향 미상과 과제별 제약은 따로 확인한다.
+- 판독이 충돌하고 해당 의뢰의 측정 범위를 확인할 수 있으면 `time_candidates`에 시계와 노출 기준, 접촉 후보(`contact`)·위험 기준(`anchor`)을 표시한다. `interval`은 0부터 센 장 구간, `primary_ns`는 주 영상의 측정 범위, `constrained_ns`는 이 의뢰에서 사용할 수 있는 대응 측정과 별도 기준 시각까지 반영한 범위다. 모두 끝을 제외한다. 두 후보의 `constrained_ns`가 서로 만나지 않으면 공통 시각을 정할 수 없다. 한 후보의 근거끼리도 겹치지 않으면 `null`이다. 보고서와 판독 결과 화면에서만 검토하고 연속 출력의 정답으로 전달하지 않는다.
 - 기존 판본에도 같은 검사를 다시 적용한다. 사용자 입력·지문을 바꾸지 않는다. 예전 [연속 출력](STREAM.md)의 비공개 `truth.json`이 새 검사와 다르면 원본 폴더를 보존하고 원인 확인 후 새 경로로 내보내 재검증한다.
 
 ## 사용 전 재검사

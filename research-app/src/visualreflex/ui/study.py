@@ -177,6 +177,14 @@ def _results(case):
     diff = {k: f"{left[k]} ↔ {right[k]}" for k in left if k != "사유" and left[k] != right[k]}
     if diff:
         text += _section("서로 다른 판단 · 1 ↔ 2", diff)
+    if times := case.get("time_candidates"):
+        fields = {"시계 · 노출 기준": f'{times["clock_id"]} · {times["reference"]}'}
+        for k, label in (("contact", "접촉 후보"), ("anchor", "위험 기준")):
+            if item := times.get(k):
+                ns = item["constrained_ns"]
+                span = f"[{ns[0]}, {ns[1]}) ns" if ns else "근거 사이에 겹치는 시각 없음"
+                fields[label] = f'{_interval(*item["interval"])} · {span}'
+        text += _section("검토용 촬영 시각 후보 · 평가 보류", fields)
     if case["decision"]:
         name = "판독 결과 · 보류" if case["status"] in ("conflict", "stale") else "최종 판정"
         if case.get("clock_order") or not case.get("reference_time", {}).get("usable", True):
@@ -185,7 +193,8 @@ def _results(case):
     for n, entry in enumerate(entries, 1):
         role = "조정" if entry["adjudicate"] else f"판독 {n}"
         text += _section(f'{role} · {entry["actor"]}', _fields(entry["answer"], case["protocol"]))
-    return text + "<p>이름과 직접 판독 여부는 본인 진술입니다. 일치나 조정은 물리적 사실의 증명이나 주석 승인이 아닙니다.</p>"
+    return text + ("<p>이름과 직접 판독 여부는 본인 진술입니다. 일치나 조정은 물리적 사실의 증명이나 주석 승인이 아닙니다. "
+                   "평가에 쓸 때는 고정 판본의 연구 적격성에서 전체 입력과 보류 사유를 확인하세요.</p>")
 
 
 class StudyDialog(QDialog):

@@ -337,13 +337,16 @@ def _scan(db, selection, view, current, included, inputs, assignment, checks, cr
             row["review"][status] += 1
             record = dict(label=label, asset=key, split=split, status=status,
                           case=report["id"] if report else None,
+                          confirmed=report is not None and report["decision"] is not None,
                           protocol=report["protocol_sha256"] if report else None,
                           risk=item["risk"], outcome=item["outcome"], interval=item["interval"])
             details["events"].append(record)
             if report and report["reasons"]:
                 record["reasons"] = report["reasons"]
+            if report and "time_candidates" in report:
+                record["time_candidates"] = report["time_candidates"]
             _reference(report, record, checks, EVENT)
-            if not report or not report["decision"]:
+            if not record["confirmed"]:
                 if status not in ("agreed", "adjudicated"):
                     checks.note("review_" + status, "독립 판독·조정이 필요한 승인 주석입니다.", label, blocks=EVENT)
                 continue

@@ -45,28 +45,48 @@ class CrossCaseTimeTests(CliCase):
         broad = [EPOCH + 3*MS + 1, EPOCH + 7*MS + 8]
         self.review(0, [3, 4], instant=broad)
         last = self.review(1, [7, 8], instant=broad)
+        listing = self.cli("study", "cases", "--details")["result"]
+        self.assertIn("dataset fitness", listing["scope"])
+        self.assertTrue(all(r["decision"] and r["time_candidates"] for r in listing["items"]))
         for case in study.cases(self.p):
             self.assertEqual(case["status"], "conflict")
             self.assertIn("촬영 시각", " ".join(case["reasons"]))
             self.assertEqual(case["decision"]["anchor_ns"], broad)
+            self.assertIn("time_candidates", case)
         for case in study.cases(self.p, blind=True):
             self.assertFalse(case["reasons"])
             self.assertIsNone(case["decision"])
+            self.assertNotIn("time_candidates", case)
         preview = plan(self.p, STREAM)
         live = fitness(self.p, preview)
         version = freeze(self.p, "엇갈린 근거", preview)
         frozen = snapshot(self.p, version)
-        for r in (live, fitness(self.p, frozen)):
+        command = self.cli("dataset", "fitness", "--version", version, "--details")["result"]
+        for r in (live, fitness(self.p, frozen), command):
             self.assertIn("review_conflict", r["questions"]["early"]["blocked_by"])
             self.assertFalse(any(r["profiles"]["train"]["confirmed_events"].values()))
             self.assertIn("촬영 시각", r["details"]["events"][0]["reasons"][0])
+            rows = r["details"]["events"]
+            self.assertEqual(sorted(e["time_candidates"]["contact"]["interval"] for e in rows), [[3, 4], [7, 8]])
+            for row in rows:
+                self.assertFalse(row["confirmed"])
+                c = row["time_candidates"]
+                self.assertEqual((c["clock_id"], c["reference"]), ("test", "exposure_start"))
+                at = EPOCH + c["contact"]["interval"][0]*MS
+                self.assertEqual(c["contact"]["primary_ns"], [at, at+10])
+                self.assertEqual(c["contact"]["constrained_ns"], [max(at, broad[0]), min(at+10, broad[1])])
+                self.assertEqual(c["contact"], c["anchor"])
         root = self.root / "out"
         result = export_stream(self.p, version, root)
         self.assertEqual(verify_stream(self.p, version, root, expected=result["manifest_sha256"])["frames"], 24)
         truths = [json.loads(path.read_text())["events"][0]["review"] for path in root.rglob("truth.json")]
         self.assertEqual([r["decision"] for r in truths], [None, None])
+        self.assertTrue(all("time_candidates" not in r for r in truths))
         study.withdraw(self.p, last, "QA", "근거 재조사")
         self.assertEqual(study.cases(self.p)[0]["status"], "agreed")
+        event = next(e for e in fitness(self.p, plan(self.p, STREAM))["details"]["events"] if e["case"])
+        self.assertTrue(event["confirmed"])
+        self.assertNotIn("time_candidates", event)
         self.assertEqual(snapshot(self.p, version), frozen)
         self.assertIn("review_conflict", fitness(self.p, frozen)["findings"])
 
@@ -111,6 +131,9 @@ class CrossCaseTimeTests(CliCase):
         self.assertTrue(study.cases(self.p)[0]["reference_time"]["usable"])
         self.review(1, [3, 4], delta=-4)
         self.assertEqual([r["status"] for r in study.cases(self.p)], ["conflict"] * 2)
+        a = next(case for case in study.cases(self.p) if case["evidence"]["reference"])
+        span = a["time_candidates"]["contact"]
+        self.assertEqual(span["constrained_ns"], [EPOCH+3*MS+6, EPOCH+3*MS+10])
 
 
 class ReferenceTimeTests(CliCase):
