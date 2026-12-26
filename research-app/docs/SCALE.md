@@ -17,15 +17,15 @@
 
 기본값은 `--videos 10 100 --repeat 3`이다. `--ref`는 로컬 Git 판본의 `research-app/src`만 가져온다. 측정 도구·시험 입력 생성기·Python 환경은 두 명령이 공유한다. 루트의 `artifacts/qa/shipping/scale/<실행 ID>/run.json`에서 `complete`, `results`, `input_sha256`, `measured_src_sha256`을 확인한다. `source.zip`은 실행을 시작한 작업 트리 사본이고 `--ref`에서 실제 사용한 앱 코드는 `measured.zip`에 있다.
 
-이번에 다른 변경을 제외하고 비교한 절차는 다음과 같다. 저장소 루트의 기존 전용 환경을 사용했다. 현재 라벨 파일과 계측 도구가 아래 기록과 같은지 먼저 확인한다.
+초기 라벨 최적화만 재현하려면 저장소 루트의 전용 환경과 두 커밋의 파일을 사용한다. 현재 버전의 라벨에는 제출·승인 때 영상 파일을 다시 확인하는 변경도 있다. 아래 명령으로 추출한 파일의 지문을 당시 기록과 대조했다.
 
 ```sh
 mkdir -p artifacts/qa/shipping/scale
 case_dir=$(mktemp -d artifacts/qa/shipping/scale/labels-only-XXXXXXXX)
 git archive df9116b research-app | tar -x -C "$case_dir"
-for item in scripts/check_scale.py src/visualreflex/labels.py tests/test_labels.py; do
-    cp "research-app/$item" "$case_dir/research-app/$item"
-done
+git archive e3a3727 research-app/scripts/check_scale.py research-app/src/visualreflex/labels.py \
+    research-app/tests/test_labels.py | tar -x -C "$case_dir"
+sha256sum "$case_dir/research-app/src/visualreflex/labels.py" "$case_dir/research-app/scripts/check_scale.py"
 GIT_CEILING_DIRECTORIES="$(realpath "$case_dir/..")" PYTHONPATH="$case_dir/research-app/src" \
     .venv/bin/python -B "$case_dir/research-app/scripts/check_scale.py"
 ```
@@ -128,3 +128,23 @@ Linux `ru_maxrss`의 회차별 최댓값을 MiB로 환산한 중앙값이다. �
 
 - 파생본까지 포함해 302편·3,624장, 주석 3,002건·수정 이력 3,902건을 복원해 대조했다. 미등록 영상과 오래된 근거는 0건이었다. 학습·검증·시험 승인 주석 208/46/46건을 확인했다. 파일 일치 1쌍, 동일 프레임 지문열 980쌍, 시각적 유사 후보 10,541쌍이다. 40개 변형을 반복하는 입력 구성 때문에 후보가 많다.
 - 초안 저장 10.75~12.14초, 전체 중복 검사 2.18~2.31초, Qt 데이터셋 창 214~232ms였다. 측정 프로세스 최대 RSS 237.14~237.33 MiB, CLI 자식 136.68~136.95 MiB, 프로젝트 논리 크기 22,486,094~22,502,478바이트였다. RSS는 회차별 최고치다. 장기 사용 중 누수 유무나 대형 압축 영상의 처리 한도를 의미하지 않는다.
+
+## 0.2.2 검수 비용
+
+제출과 승인 때 [영상 근거를 다시 읽는 절차](ANNOTATION.md)를 포함해 0.2.1과 대조했다. 두 커밋이 있는 저장소에서 `75b83c1`의 `research-app`을 기준으로 다음 순서로 실행했다.
+
+```sh
+OPENBLAS_NUM_THREADS=1 ./scripts/python scripts/check_scale.py --ref 55593fd --videos 100 --repeat 3
+OPENBLAS_NUM_THREADS=1 ./scripts/python scripts/check_scale.py --videos 100 --repeat 3
+```
+
+Ryzen 5 7500F, Python 3.12.16, Qt offscreen에서 모의 영상 100편(각 160×90, 12장)을 썼다. 입력 지문은 여섯 회 모두 `4bf6bb9df91d7bfbbddfd5ac72545f7c86554f529ba762684f1c6a0faa50794b`로 같았다. 완료 시마다 파생본 포함 102편, 1,224장, 주석 1,002건, 이력 1,302건을 확인했다. 오래된 근거는 0건이었다.
+
+| 작업 | `55593fd` 중앙값 (범위), ms | `75b83c1` 중앙값 (범위), ms |
+|---|---:|---:|
+| 초안 1,000건 | 2,378.42 (2,365.39~2,398.14) | 2,398.71 (2,383.75~2,402.85) |
+| 100건 각각 제출 후 승인 | 520.14 (513.18~522.99) | 569.16 (565.08~570.89) |
+| Qt 목록 | 103.62 (103.62~104.78) | 104.06 (103.23~104.94) |
+| 프로젝트 검사 | 460.83 (460.83~463.44) | 461.09 (459.29~463.41) |
+
+실행 ID는 기준 `20261226T180101.624943Z`, 변경 `20261226T180121.048003Z`다. 프로세스 최대 RSS는 각각 195,272~195,624 KiB와 195,568~195,812 KiB였다. 제출·승인에 걸린 중앙값은 100건에서 49.02 ms 늘었다. 판본 단위의 순차 비교라서 파일 캐시와 부하의 영향을 분리하지 못했다. 특히 긴 원본, 여러 참조 영상이나 느린 저장소에서는 읽을 바이트 수와 대기 시간이 달라진다. 실제 촬영 조건에서 별도로 측정한다.
