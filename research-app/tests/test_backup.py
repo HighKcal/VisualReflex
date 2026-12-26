@@ -160,6 +160,33 @@ class BackupTests(Workspace):
         self.assertEqual(self.p.import_video(source), asset)
         self.assertEqual(verify_project(self.p)["assets"], 1)
 
+    def test_reimport_failed_sqlite_commit_removes_only_its_owned_link(self):
+        a = self.original(0)
+        self.p.update(a, archived=1)
+        path = self.p.path(a)
+        path.unlink()
+
+        def shorten(db=None):
+            if db is not None:
+                db.execute("PRAGMA busy_timeout=80")
+
+        writer = Project(self.p.root, checkpoint=shorten)
+        with Project(self.p.root, read_only=True).db() as reader:
+            reader.execute("SELECT count(*) FROM assets").fetchone()
+            with self.assertRaisesRegex(sqlite3.OperationalError, "locked"):
+                writer.import_video(self.root / "0.mov")
+        self.assertFalse(path.exists())
+        self.assertTrue(self.p.asset(a)["archived"])
+        self.assertEqual(self.p.import_video(self.root / "0.mov"), a)
+
+    def test_internal_preview_damage_is_not_a_valid_backup(self):
+        self.original(1)
+        with self.p.db(True) as db:
+            db.execute("UPDATE previews SET jpeg=?", (b"\xff\xd8\x00\xff\xd9",))
+        with self.assertRaisesRegex(ValueError, "미리보기"):
+            backup.backup(self.p, self.root / "invalid")
+        self.assertFalse((self.root / "invalid").exists())
+
     def test_read_only_batch_receipts_do_not_accept_private_copies(self):
         folder = self.root / "run"
         job = folder / "000001" / "job"

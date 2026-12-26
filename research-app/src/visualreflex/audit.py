@@ -8,6 +8,9 @@ import json
 import re
 from zlib import crc32
 
+import cv2
+import numpy as np
+
 from .capture import validate_capture
 from .dataset import Policy, _plan, prior_groups, read_snapshot, stream_inputs
 from .edit import PreparedRenderer, Recipe
@@ -371,6 +374,7 @@ def verify_project(project: Project, progress=quiet, *, pixels=True, on_verified
             on_verified_video(project, a, decoded)
         require(all(type(i) is int and 0 <= i < info["frames"] and isinstance(jpg, bytes)
                     and jpg.startswith(b"\xff\xd8") and jpg.endswith(b"\xff\xd9")
+                    and cv2.imdecode(np.frombuffer(jpg, np.uint8), cv2.IMREAD_REDUCED_GRAYSCALE_8) is not None
                     for i, jpg in stored.thumbnails.items()), f"{info['name']} · 미리보기 자료가 손상되었습니다.")
         stored.thumbnails.clear()
         indices[a] = stored

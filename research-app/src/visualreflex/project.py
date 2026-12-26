@@ -362,17 +362,21 @@ class Project:
             conn.execute("PRAGMA foreign_keys=ON")
             conn.execute("PRAGMA trusted_schema=OFF")
             conn.execute("BEGIN IMMEDIATE" if write else "BEGIN")
-            with conn:
-                if write and self._checkpoint:
-                    self._checkpoint(conn)
-                try:
+            committing = False
+            try:
+                with conn:
+                    if write and self._checkpoint:
+                        self._checkpoint(conn)
                     yield conn
                     if write and self._checkpoint:
                         self._checkpoint()
-                except BaseException:
-                    if on_abort:
-                        on_abort()
-                    raise
+                    committing = True
+            except BaseException as exc:
+                # sqlite3 also rolls back on a failed COMMIT (e.g. SQLITE_BUSY).
+                # An asynchronous interruption at the boundary is ambiguous.
+                if on_abort and (not committing or isinstance(exc, sqlite3.Error)):
+                    on_abort()
+                raise
             if write and self._after_commit:
                 # Publication has succeeded. This observer must never signal rollback.
                 self._after_commit(conn)
