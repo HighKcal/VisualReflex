@@ -8,6 +8,7 @@ from test_releases import Workspace
 from test_study import EVIDENCE, NEAR, PROTOCOL, SAFE, SOURCE, recorded
 from visualreflex import study
 from visualreflex.dataset import Policy, digest, plan
+from visualreflex.duplicates import save_decision
 from visualreflex.edit import Motion, Recipe
 from visualreflex.fitness import fitness
 from visualreflex.labels import Label
@@ -54,13 +55,15 @@ class FitnessTests(Workspace):
         measured(self.p, key, gap=gap)
         return key
 
-    def event(self, i, *, safe=False, protocol=PROTOCOL, gap=None, **fields):
+    def event(self, i, *, safe=False, protocol=PROTOCOL, gap=None, direction=None, **fields):
         key = self.source(i, gap=gap, **fields)
         record = self.approved(key, f"event-{i}", safe=safe, evidence="sensor", criterion=protocol["risk_rule"])
         case = study.prepare_case(self.p, key, "QA", protocol, PROOF, label=record.id, revision=record.rev)
         answer = (dict(SAFE, first_seen=0, physical_direction="우") if safe else
                   dict(NEAR, outcome="hit", passage="unknown", anchor_kind="contact", contact=[7, 9],
                        anchor_ns=[EPOCH+7*MS+1, EPOCH+7*MS+8]))
+        if direction is not None:
+            answer = dict(answer, physical_direction=direction)
         read(self.p, case["id"], answer)
         return key
 
@@ -69,6 +72,107 @@ class FitnessTests(Workspace):
         case = study.prepare_case(self.p, key, "QA", PROTOCOL, PROOF, start=2, stop=10)
         read(self.p, case["id"], SAFE)
         return key
+
+    def test_other_camera_event_revokes_overlapping_ordinary_but_not_separate_observation(self):
+        quiet = self.general(0, recording="same", camera="B")
+        self.event(1, recording="same", camera="A")
+        result = fitness(self.p, plan(self.p, STREAM))
+        record, = result["details"]["windows"]
+        self.assertEqual((record["status"], record["observed_ns"]), ("stale", None))
+        self.assertFalse(result["questions"]["false_alarm"]["meets_checks"])
+        third = self.source(2, recording="same", camera="C")
+        with self.assertRaisesRegex(ValueError, "다른 시점"):
+            study.prepare_case(self.p, third, "QA", PROTOCOL, PROOF, start=0, stop=2)
+        case = study.prepare_case(self.p, quiet, "QA", PROTOCOL, PROOF, start=10, stop=12)
+        read(self.p, case["id"], SAFE)
+        result = fitness(self.p, plan(self.p, STREAM))
+        self.assertEqual(result["profiles"]["train"]["ordinary"]["timed_windows"], 1)
+        self.p.save_work(third, "capture", None)
+        with self.assertRaisesRegex(ValueError, "공통 촬영 시계"):
+            study.prepare_case(self.p, third, "QA", PROTOCOL, PROOF, start=10, stop=12)
+
+    def test_clock_reset_between_consecutive_files_suppresses_false_denominator(self):
+        self.event(1, recording="same")
+        other = self.general(2, recording="same", first_ordinal=32)
+        result = fitness(self.p, plan(self.p, STREAM))
+        self.assertIsNone(result["details"]["windows"][0]["observed_ns"])
+        for q in ("early", "false_alarm"):
+            self.assertIn("clock_order", result["questions"][q]["blocked_by"])
+        clock = measured(self.p, other)
+        for row in clock["rows"]:
+            row[3] += 12*MS
+            row[4] += 12*MS
+        clock.pop("sha256")
+        clock["sha256"] = digest(clock)
+        self.p.save_work(other, "capture", clock)
+        updated = fitness(self.p, plan(self.p, STREAM))
+        self.assertNotIn("clock_order", updated["findings"])
+        for row in clock["rows"]:
+            row[2:5] = ["missing", None, None]
+        clock.pop("sha256")
+        clock["sha256"] = digest(clock)
+        self.p.save_work(other, "capture", clock)
+        with self.assertRaisesRegex(ValueError, "측정된 구간"):
+            fitness(self.p, plan(self.p, STREAM))
+
+    def test_hold_for_new_draft_or_group_merge_keeps_original_counts(self):
+        a = self.event(1)
+        b = self.event(2, safe=True)
+        self.general(3)
+        frozen = snapshot(self.p, freeze(self.p, "기준", plan(self.p, STREAM)))
+        self.book.save(a, Label("신규", "공", "표적", 10, 12), "QA")
+        report = fitness(self.p, frozen)
+        self.assertTrue(report["catalog"]["eligible"])
+        self.assertEqual(report["counts"]["train"]["labels"], 2)
+        self.assertIn("live_label_change", report["questions"]["false_alarm"]["blocked_by"])
+        save_decision(self.p, a, b, "together")
+        report = fitness(self.p, frozen, min_groups=3)
+        self.assertEqual(report["counts"]["train"]["groups"], 3)
+        self.assertEqual(report["relationships"]["independent_groups"]["train"], 2)
+        self.assertIn("few_groups", report["questions"]["contact"]["blocked_by"])
+        with self.assertRaises(Conflict):
+            fitness(self.p, dict(frozen, name="변조"))
+
+    def test_seen_session_on_excluded_or_renamed_asset_still_counts_for_usage(self):
+        a = self.source(1)
+        self.p.update(a, session="Test 1")
+        key = freeze(self.p, "used", plan(self.p, STREAM))
+        study.register_use(self.p, key, "QA", "train", "training", "run")
+        self.p.update(a, session="새 이름")
+        c = self.event(2)
+        self.p.update(c, session="test 1")
+        assignment = {a: "train", c: "test"}
+        report = fitness(self.p, plan(self.p, Policy(ratios=(0, 0, 1), group_sessions=False),
+                                      assignment=assignment))
+        self.assertIn("prior_use", report["questions"]["risk"]["blocked_by"])
+        self.assertEqual(report["details"]["use"][0]["affected_splits"], ["test"])
+
+    def test_unknown_direction_or_session_does_not_confirm_an_independent_measurement(self):
+        for i, value in enumerate(("UNKNOWN", "판단 불가", "미상", "")):
+            self.event(i, direction=value)
+        unmarked = self.source(4)
+        self.p.update(unmarked, session="  ")
+        r = fitness(self.p, plan(self.p, STREAM))
+        self.assertEqual(r["profiles"]["train"]["confirmed_events"]["physical_direction"], 0)
+        self.assertEqual(r["findings"]["missing_direction"]["count"], 4)
+        self.assertIn("session_unknown", r["questions"]["physical_direction"]["blocked_by"])
+
+    def test_evidence_permission_for_event_only_and_outdated_plan(self):
+        a = self.source(1, recording="same")
+        b = self.source(2, recording="same", camera="B")
+        self.p.update(b, role="reference", rights="pending")
+        self.p.align(a, b, [[1, 1], [9, 9]])
+        record = self.approved(a, "e1", evidence="sensor", criterion=PROTOCOL["risk_rule"])
+        proof = dict(PROOF, kind="multiview", reference=b, sha256=None)
+        case = study.prepare_case(self.p, a, "QA", PROTOCOL, proof, label=record.id, revision=record.rev)
+        read(self.p, case["id"], dict(NEAR, outcome="hit", passage="unknown", contact=[7, 9]))
+        preview = plan(self.p, Policy(ratios=(1, 0, 0)))
+        self.assertIn("reference_rights", fitness(self.p, preview)["questions"]["contact"]["blocked_by"])
+        frozen = snapshot(self.p, freeze(self.p, "old", preview))
+        self.p.update(b, rights="allowed")
+        self.assertIn("reference_rights", fitness(self.p, frozen)["questions"]["contact"]["blocked_by"])
+        with self.assertRaises(Conflict):
+            fitness(self.p, preview)
 
     def test_exact_lead_and_ordinary_duration_and_caller_conditions(self):
         a = self.event(1)
@@ -202,6 +306,7 @@ class FitnessCliTests(CliCase):
         self.assertEqual(failure["code"], "fitness_unmet")
         self.assertEqual(failure["details"]["unmet"], ["risk"])
         self.assertEqual(failure["details"]["report_sha256"], file_hash(out))
+        self.assertEqual(out.stat().st_mode & 0o777, 0o600)
         saved = json.loads(out.read_text())
         self.assertEqual(saved["format"], "visualreflex.fitness/1")
         self.assertEqual(len(saved["details"]["events"]), 4)

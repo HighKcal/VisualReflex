@@ -3,6 +3,7 @@ from argparse import BooleanOptionalAction
 from collections import Counter, defaultdict
 from dataclasses import replace
 import json
+import os
 from pathlib import Path
 
 from ..dataset import Policy, TASKS, digest, plan
@@ -307,6 +308,7 @@ def _fitness(ctx, args):
     report["unmet"] = failures
     if out:
         with new_output(out) as handle:
+            os.fchmod(handle.fileno(), 0o600)
             handle.write(dumps(report) + "\n")
             ctx.checkpoint()
         report.update(out=out, report_sha256=file_hash(out, ctx.progress))

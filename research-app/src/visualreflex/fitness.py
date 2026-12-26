@@ -6,7 +6,7 @@ import json
 
 from . import fitness_time as timing
 from .capture import validate_capture
-from .dataset import Plan, digest
+from .dataset import Plan, digest, plan, read_snapshot
 from .distribution import distribution
 from .edit import Recipe
 from .labels import identity
@@ -14,8 +14,9 @@ from .media import Index, quiet
 from .project import Conflict, unpack
 from .releases import review_export
 from .series import motion_quality
-from .split import SPLITS
+from .split import SPLITS, connected_components
 from .study import View, camera
+from .study_log import known_direction
 
 PHYSICAL = ("contact", "risk", "early", "false_alarm", "physical_direction")
 SEQUENCE = ("early", "false_alarm")
@@ -66,10 +67,54 @@ def _motion(view, parents, index, inputs, checks, progress):
         recipe = Recipe.from_dict((json.loads(saved) if isinstance(saved, str) else saved)["edit"])
         if recipe.motion:
             quality = motion_quality(index(parents[key]["source"]), recipe, progress=progress)
-            for flag in quality["warnings"]:
-                checks.note("edit_" + flag, "편집 경로·표본 검사 결과입니다. 원본과 해당 출력 장을 비교하세요.", key)
             reports.append(dict(asset=key, selected=key in inputs, quality=quality))
-    return sorted(reports, key=lambda x: x["asset"])
+    reports.sort(key=lambda x: x["asset"])
+    for report in reports:
+        for flag in report["quality"]["warnings"]:
+            checks.note("edit_" + flag, "편집 경로·표본 검사 결과입니다. 원본과 해당 출력 장을 비교하세요.", report["asset"])
+    return reports
+
+
+def _related(db, current, selection, log, checks):
+    """Count independent groups conservatively, even for a session-blind event split.
+
+    Join asset IDs through both present and documented past sessions. Inspect
+    only snapshots cited by actual use, not every version in the database.
+    """
+    edges, first = defaultdict(set), {}
+
+    def link(assets, groups):
+        for row in assets:
+            a = row["id"]
+            if a not in current.assets:
+                raise Conflict("사용한 판본의 원본 식별자가 현재 원장에 없습니다. 무결성을 확인하세요.")
+            for kind, value in (("group", groups[a]), ("session", identity(row["session"]))):
+                if value:
+                    b = first.setdefault((kind, value), a)
+                    if a != b:
+                        edges[a].add(b)
+                        edges[b].add(a)
+
+    link(current.assets.values(), current.graph.groups)
+    if isinstance(selection, dict):
+        link(selection["tables"]["assets"], selection["groups"])
+    prior = {(row["data"]["release"], row["data"]["fingerprint"]) for row in log.uses}
+    for key, sha in sorted(prior):
+        if isinstance(selection, dict) and key == selection["id"]:
+            if digest(selection) != sha:
+                raise Conflict("사용 기록과 검사한 판본 지문이 다릅니다. 무결성을 확인하세요.")
+            continue
+        saved = db.execute("SELECT * FROM releases WHERE id=?", (key,)).fetchone()
+        if not saved or saved["sha256"] != sha:
+            checks.note("use_snapshot_missing", "사용 기록의 판본 원장이 없습니다. 이전 프로젝트에서 촬영 연결을 확인하세요.",
+                        key, blocks=PHYSICAL)
+            continue
+        value = read_snapshot(saved)
+        link(value["tables"]["assets"], value["groups"])
+    groups = {}
+    for part in connected_components(current.assets, edges):
+        groups.update(dict.fromkeys(part, min(part)))
+    return groups
 
 
 def _reuse(log, groups, assignment, inputs, checks):
@@ -77,6 +122,10 @@ def _reuse(log, groups, assignment, inputs, checks):
     selected = defaultdict(set)
     for a in inputs:
         selected[groups[a]].add(assignment[a])
+    for key in sorted(selected):
+        if len(selected[key]) > 1:
+            checks.note("related_splits", "기존 출처·판본과 촬영 세션을 연결하면 서로 다른 분할이 만납니다.", key,
+                        blocks=PHYSICAL)
     records = []
     for row in log.uses:
         data = row["data"]
@@ -92,7 +141,8 @@ def _reuse(log, groups, assignment, inputs, checks):
                         row["id"], blocks=PHYSICAL)
         elif purpose in ("evaluation", "inspection") and "test" in splits:
             checks.note("test_seen", "시험 자료를 열람하거나 평가한 기록이 있습니다. 설정 조정에 썼는지 확인하세요.", row["id"])
-    return records
+    counts = Counter(s for splits in selected.values() for s in splits)
+    return records, {s: counts[s] for s in SPLITS}
 
 
 def _relationships(view, inputs, assignment, checks, distinct_backgrounds):
@@ -103,9 +153,9 @@ def _relationships(view, inputs, assignment, checks, distinct_backgrounds):
         for kind, value in (("file", info["sha256"]), ("session", info["session"]),
                             ("recording", source and source["recording"]),
                             ("background", source and source["background"])):
-            if value:
+            if value and identity(value):
                 links[kind][identity(value)].add(key)
-        if not info["session"]:
+        if not identity(info["session"]):
             checks.note("session_unknown", "촬영 세션이 비어 있습니다. 다른 입력과의 관계를 확인하세요.", key, blocks=PHYSICAL)
         if not source or not source["background"]:
             checks.note("background_unknown", "배경을 구분할 기록이 없습니다.", key,
@@ -128,27 +178,33 @@ def _relationships(view, inputs, assignment, checks, distinct_backgrounds):
                             sorted(members)[:4], blocks=blocks)
         counts[name] = dict(distinct=len(links[name]), across_splits=overlap,
                             repeated=sum(len(ids) > 1 for ids in links[name].values()))
-    segments = []
+    segments, invalid_times = [], set()
     for key in sorted(cameras):
-        for part in timing.segments(cameras[key]):
+        for part in timing.segments(cameras[key], view.clocks):
             if part["relation"] == "overlap":
+                invalid_times.update((part["previous"], part["asset"]))
                 checks.note("overlap", "같은 카메라 촬영의 겹치는 원본입니다. 입력·관측 시간 중복을 확인하세요.",
+                            part, blocks=SEQUENCE)
+            if "clock_reversal_from" in part:
+                invalid_times.update((part["clock_reversal_from"], part["asset"]))
+                checks.note("clock_order", "같은 촬영·카메라의 순번과 공통 시계의 장별 측정 순서가 다릅니다.",
                             part, blocks=SEQUENCE)
             if part["relation"] in ("adjacent", "gap"):
                 checks.note("separate_segments", "같은 카메라의 연속 또는 이격된 파일입니다. 재생기는 각 파일에서 초기화합니다.", part)
             segments.append(part)
     counts["segments"] = dict(Counter(r["relation"] for r in segments))
-    return counts, segments
+    return counts, segments, invalid_times
 
 
-def _window(report, clock, checks):
+def _window(report, clock, checks, invalid_times):
     start, stop = report["start"], report["stop"]
     valid = report["decision"] is not None
-    span = timing.measured_span(clock, start, stop) if valid else None
+    span = timing.measured_span(clock, start, stop) if valid and report["asset"] not in invalid_times else None
     if not valid:
-        checks.note("ordinary_pending", "판독이 끝나지 않았거나 보류한 일반 구간은 분모에서 제외합니다.", report["id"])
+        checks.note("ordinary_pending", "판독이 끝나지 않았거나 보류한 일반 구간은 분모에서 제외합니다.",
+                    dict(case=report["id"], reasons=report["reasons"]))
     elif not span or span[0] <= 0:
-        checks.note("ordinary_time", "일반 구간의 측정 시간이 누락되거나 양의 하한을 보장할 수 없습니다.",
+        checks.note("ordinary_time", "미측정·중복·시계 역전 또는 시간 하한 문제로 분모를 확인할 수 없습니다.",
                     report["id"], blocks=("false_alarm",))
     return dict(case=report["id"], asset=report["asset"], interval=[start, stop],
                 status=report["status"], clock_id=report["clock_id"], confirmed=valid,
@@ -173,7 +229,7 @@ def _lead(report, timeline, clock, checks, criteria):
     return lead
 
 
-def _scan(db, selection, view, included, inputs, assignment, checks, criteria, details, progress):
+def _scan(db, selection, view, current, included, inputs, assignment, checks, criteria, details, invalid, progress):
     frozen = isinstance(selection, dict)
     samples = {r["asset"]: r["samples"] for r in selection["tables"]["frame_index"]} if frozen else None
     edges = selection["tables"]["parents"] if frozen else db.execute("SELECT * FROM parents")
@@ -187,6 +243,7 @@ def _scan(db, selection, view, included, inputs, assignment, checks, criteria, d
     profiles = {s: defaultdict(Counter) for s in SPLITS}
     events = {s: defaultdict(set) for s in SPLITS}
     targets, rules, protocols = set(), set(), set()
+    permitted = {"allowed", "local"} if current.policy.local else {"allowed"}
     for n, key in enumerate(sorted(inputs)):
         progress("연구 적격성 확인", n, len(inputs))
         split, info, video = assignment[key], view.assets[key], index(key)
@@ -219,7 +276,7 @@ def _scan(db, selection, view, included, inputs, assignment, checks, criteria, d
         truth = view.truth(key, included)
         for window in truth["windows"]:
             row["ordinary"][window["status"]] += 1
-            record = _window(window, clock, checks)
+            record = _window(window, clock, checks, invalid)
             details["windows"].append(record)
             if record["confirmed"]:
                 protocols.add(window["protocol_sha256"])
@@ -245,6 +302,10 @@ def _scan(db, selection, view, included, inputs, assignment, checks, criteria, d
             if not report or not report["decision"]:
                 checks.note("review_" + status, "독립 판독·조정이 필요한 승인 주석입니다.", label, blocks=EVENT)
                 continue
+            ref = report["evidence"]["reference"]
+            if ref and any(assets[ref]["rights"] not in permitted for assets in (view.assets, current.assets)):
+                checks.note("reference_rights", "독립 판독 근거에 사용된 다른 시점의 사용권을 확인하세요.",
+                            ref, blocks=PHYSICAL)
             protocols.add(report["protocol_sha256"])
             answer = report["decision"]
             event = identity(item["event"])
@@ -256,7 +317,7 @@ def _scan(db, selection, view, included, inputs, assignment, checks, criteria, d
                                 label, blocks=tasks)
                 else:
                     events[split][answer[field]].add(event)
-            if answer["physical_direction"]:
+            if known_direction(answer["physical_direction"]):
                 row["physical_direction"][answer["physical_direction"]] += 1
                 events[split]["physical_direction"].add(event)
             else:
@@ -279,7 +340,7 @@ def _scan(db, selection, view, included, inputs, assignment, checks, criteria, d
     return profiles, dict(targets=len(targets), risk_rules=len(rules), protocols=sorted(protocols))
 
 
-def _by_split(stats, profiles, criteria, checks):
+def _by_split(stats, profiles, criteria, checks, related):
     active = []
     for s, weight in zip(SPLITS, stats.policy.ratios, strict=True):
         row, counts = profiles[s], stats.counts[s]
@@ -303,10 +364,11 @@ def _by_split(stats, profiles, criteria, checks):
                         blocks=("false_alarm",))
         for field in ("groups", "events"):
             minimum = criteria["min_" + field]
-            if minimum is not None and counts[field] < minimum:
+            actual = min(related[s], counts[field]) if field == "groups" else counts[field]
+            if minimum is not None and actual < minimum:
                 checks.note("few_" + field, "분할별 구성 수가 사용자가 지정한 하한에 미달합니다.",
-                            dict(split=s, actual=counts[field], minimum=minimum), blocks=PHYSICAL)
-        if counts["groups"] == 1:
+                            dict(split=s, actual=actual, minimum=minimum), blocks=PHYSICAL)
+        if related[s] == 1:
             checks.note("one_group", "한 출처 묶음에 의존하는 분할입니다.", s)
         for field in ("direction", "movement", "physical_direction"):
             values = row[field].keys() - {"unknown"}
@@ -324,17 +386,24 @@ def fitness(project, selection, *, min_groups=None, min_events=None, min_before_
     criteria["distinct_backgrounds"] = distinct_backgrounds
     before = project.catalog_stamp()
     checks = _Checks()
-    stats = distribution(selection, progress)
     frozen = not isinstance(selection, Plan)
     if frozen:
+        stored = project.rows("SELECT sha256 FROM releases WHERE id=?", (selection["id"],))
+        if not stored or stored[0]["sha256"] != digest(selection):
+            raise Conflict("해당 판본이 없거나 판본 지문이 다릅니다. 원래 프로젝트에서 다시 확인하세요.")
         current, issues = review_export(project, selection)
         included, excluded = set(selection["included"]), selection["excluded"]
         assignment = selection["assignment"]
         warnings = selection["warnings"]
     else:
-        current = selection
-        issues, warnings = selection.issues, selection.warnings + selection.input_warnings
+        current = plan(project, selection.policy, assignment=selection.assignment)
+        if current.stamp != selection.stamp:
+            raise Conflict("자료나 배정이 바뀌었습니다. 최신 분할 계획을 다시 확인하세요.")
+        issues = list(dict.fromkeys(current.issues + selection.issues))
+        selection = current
+        warnings = selection.warnings + selection.input_warnings
         included, excluded, assignment = selection.included, selection.excluded, selection.assignment
+    stats = distribution(selection, progress)
     if issues:
         checks.note("catalog", "선별·분할·현재 출력 자격에 보류 사유가 있습니다.", blocks=QUESTIONS)
     if stats.policy.task != "stream":
@@ -355,15 +424,26 @@ def fitness(project, selection, *, min_groups=None, min_events=None, min_before_
             for key in sorted(inputs):
                 if digest(view.truth(key, included)) != digest(live.truth(key, included)):
                     checks.note("changed_evidence", "고정한 입력의 조사 근거가 변경되었습니다.", key, blocks=PHYSICAL)
-        connections, details["segments"] = _relationships(view, inputs, assignment, checks, distinct_backgrounds)
-        details["use"] = _reuse(live.log, current.graph.groups, assignment, inputs, checks)
-        profiles, rules = _scan(db, selection, view, included, inputs, assignment, checks, criteria, details, progress)
+        connections, details["segments"], invalid = _relationships(view, inputs, assignment, checks, distinct_backgrounds)
+        groups = _related(db, current, selection, live.log, checks)
+        details["use"], related = _reuse(live.log, groups, assignment, inputs, checks)
+        connections["independent_groups"] = related
+        profiles, rules = _scan(db, selection, view, current, included, inputs, assignment, checks, criteria,
+                                details, invalid, progress)
         unresolved = Counter(r["state"] if not r["stale"] else "stale" for k, r in view.latest.items()
                              if r["asset"] in inputs and k not in included and r["state"] != "withdrawn")
         if unresolved:
             checks.note("excluded_on_inputs", "선택한 입력에 제외된 주석이 있습니다. 사건 누락과 검수 상태를 확인하세요.",
                         dict(unresolved), blocks=SEQUENCE)
-    active = _by_split(stats, profiles, criteria, checks)
+        if frozen:
+            for k in sorted(live.latest):
+                r = live.latest[k]
+                old = view.latest.get(k)
+                if (r["asset"] in inputs and r["state"] != "withdrawn" and
+                        (not old or (r["rev"], r["state"], r["stale"]) != (old["rev"], old["state"], old["stale"]))):
+                    checks.note("live_label_change", "입력 영상에 고정 이후 추가·변경된 주석이 있습니다. 최신 검수 상태를 확인하세요.",
+                                k, blocks=SEQUENCE)
+    active = _by_split(stats, profiles, criteria, checks, related)
     if project.catalog_stamp() != before:
         raise Conflict("검사 중 프로젝트가 변경되었습니다. 최신 계획과 판본을 다시 검사하세요.")
     return dict(format="visualreflex.fitness/1", version=stats.version, stamp=stats.stamp,

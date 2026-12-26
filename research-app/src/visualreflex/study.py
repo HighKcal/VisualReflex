@@ -11,7 +11,7 @@ from .labels import _Context, _current, identity
 from .media import EDIT_TAG, Index, check_files, quiet
 from .project import Conflict, unpack
 from .timing import Sync
-from .study_log import (Ledger, actor_key, answers_match, load, participant, require, validate_answer,
+from .study_log import (Ledger, actor_key, answers_match, known_direction, load, participant, require, validate_answer,
                         validate_evidence, validate_protocol, validate_source)
 
 
@@ -98,9 +98,10 @@ class View:
         if preparing and preparing[1]:
             pairs.add(preparing)
         self.coverage = _coverage(db, snapshot, self.assets, self.align, pairs)
-        self.cameras = defaultdict(list)
+        self.recordings = defaultdict(list)
         for asset in self.log.sources:
-            self.cameras[camera(self.log.source(asset))].append(asset)
+            scope = camera(self.log.source(asset))
+            self.recordings[scope[0]].append(asset)
         self.marked = defaultdict(list)
         for r in self.latest.values():
             if r["state"] != "withdrawn":
@@ -173,8 +174,16 @@ class View:
 
     def _check_ordinary(self, asset, lo, hi):
         card = self.log.source(asset)
-        for other in self.cameras[camera(card)]:
+        scope = camera(card)
+        for other in self.recordings[scope[0]]:
             if other == asset:
+                continue
+            if camera(self.log.source(other)) != scope:
+                # Never compare frame ordinals across cameras. A coincident
+                # mark in any other view must be resolved before declaring
+                # the whole protected scene event-free.
+                if self.marked[other]:
+                    self._check_other_view(asset, lo, hi, other)
                 continue
             start = card["first_ordinal"]
             second = self.log.source(other)["first_ordinal"]
@@ -185,6 +194,24 @@ class View:
                         "같은 촬영과 카메라에 다른 기록이 있습니다. 두 원본의 촬영 시작 순번을 먼저 확인하세요.")
                 require(not any(i + second < hi + start and j + second > lo + start for i, j in intervals),
                         "같은 촬영·카메라의 다른 영상에 겹치는 사건 또는 일반 관측 구간이 있습니다.")
+
+    def _check_other_view(self, asset, lo, hi, other):
+        clock, second = self.clocks.get(asset), self.clocks.get(other)
+        require(clock and second and other not in self.bad_clocks
+                and clock["clock_id"] == second["clock_id"] and clock["reference"] == second["reference"],
+                "같은 촬영의 다른 시점에 사건이 있습니다. 공통 촬영 시계와 노출 기준을 확인하세요.")
+
+        def bounds(record, start, stop):
+            first, last = record["rows"][start], record["rows"][stop - 1]
+            require(first[2] == last[2] == "measured",
+                    "다른 시점의 사건과 구분하려면 양쪽 구간의 처음과 마지막 촬영 시각이 필요합니다.")
+            return first[3], last[4]
+
+        start, end = bounds(clock, lo, hi)
+        for i, j in self.marked[other]:
+            a, b = bounds(second, i, j)
+            require(end <= a or b <= start,
+                    "같은 촬영의 다른 시점에 시간상 겹칠 수 있는 사건이 있습니다. 일반 구간을 다시 확인하세요.")
 
     def _stream(self, asset):
         meta = self.assets[asset]["meta"]
@@ -244,6 +271,8 @@ class View:
             saved = self.latest[label]["data"]
             event = (identity(saved["event"]), identity(saved["subject"]), report["protocol_sha256"])
             for field in ("outcome", "risk", "passage", "physical_direction", "anchor_kind"):
+                if field == "physical_direction" and not known_direction(answer[field]):
+                    continue
                 if answer[field] not in ("", "unknown"):
                     values[event, field][key] = identity(answer[field])
             asset = row["asset"]

@@ -205,7 +205,7 @@ def review_export(project: Project, value: dict) -> tuple[Plan, list[str]]:
         with project.db() as db:
             live = View(db)
         changed_evidence = 0
-        for asset in selected:
+        for asset in sorted(selected):
             a, b = frozen.truth(asset, included), live.truth(asset, included)
             if not same(a, b):
                 changed_evidence += 1

@@ -188,6 +188,9 @@ class FitnessDialog(QDialog):
             ("views", "편집 영상 (편)"),
         ):
             rows.append((title, *(report["counts"][s].get(key, 0) for s in splits)))
+            if key == "groups":
+                rows.append(("현재 연결·세션 반영 묶음",
+                             *(report["relationships"]["independent_groups"][s] for s in splits)))
         for group, key, title in (
             ("confirmed_events", "hit", "독립 판독 접촉 사건"),
             ("confirmed_events", "clear", "독립 판독 비접촉 사건"),

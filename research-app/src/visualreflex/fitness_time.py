@@ -75,18 +75,35 @@ def context(timeline, clock, review):
     return report
 
 
-def segments(rows):
+def segments(rows, clocks):
     """Describe relationships per original camera without quadratic pair enumeration.
 
     Compare each start to the farthest covered endpoint of the earlier excerpts.
     A missing original offset is not a new independent recording.
     """
     end, last = None, None
+    measured = {}
     for start, stop, asset in sorted(rows):
         relation = "first"
         if end is not None:
             relation = "overlap" if start < end else "adjacent" if start == end else "gap"
-        yield dict(asset=asset, previous=last, source_start=start, source_stop=stop,
-                   relation=relation, gap_frames=None if end is None else start - end)
+        part = dict(asset=asset, previous=last, source_start=start, source_stop=stop,
+                    relation=relation, gap_frames=None if end is None else start - end)
+        clock = clocks.get(asset)
+        if clock:
+            key = clock["clock_id"], clock["reference"]
+            stamps = clock["rows"]
+            first = next((r for r in stamps if r[2] == "measured"), None)
+            if first is None:
+                # Leave malformed tables to validate_capture's diagnostic.
+                yield part
+                continue
+            final = next(r for r in reversed(stamps) if r[2] == "measured")
+            old = measured.get(key)
+            if old and start >= old[0] and (first[3] <= old[1][3] or first[4] <= old[1][4]):
+                part["clock_reversal_from"] = old[2]
+            if old is None or stop > old[0]:
+                measured[key] = stop, final, asset
+        yield part
         if end is None or stop > end:
             end, last = stop, asset

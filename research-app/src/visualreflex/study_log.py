@@ -50,6 +50,14 @@ def participant(text):
     return " ".join(unicodedata.normalize("NFKC", text).casefold().split())
 
 
+def known_direction(value):
+    """Leave direction vocabularies to protocols, but never count explicit abstentions."""
+    return participant(value).replace(" ", "") not in {
+        "", "unknown", "미상", "판단불가", "판단불가능", "미확인", "알수없음", "불명",
+        "미정", "없음", "해당없음", "n/a", "none", "uncertain", "undetermined", "?", "-",
+    }
+
+
 def _hex(value, length=32):
     return isinstance(value, str) and len(value) == length and bool(re.fullmatch("[0-9a-f]+", value))
 
