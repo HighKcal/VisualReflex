@@ -14,7 +14,7 @@ from visualreflex.edit import Motion, MotionRenderer, Recipe
 from visualreflex.effects import Filter, Look
 from visualreflex.media import Cancelled, Reader, file_hash
 from visualreflex.motion import Box
-from visualreflex.project import Project, dumps, new_folder, new_output
+from visualreflex.project import Conflict, Project, dumps, new_folder, new_output
 from visualreflex.render import extract, render, reproduce
 
 
@@ -125,6 +125,27 @@ class ProjectTests(unittest.TestCase):
         self.assertEqual(p.marks(self.a)[0]["note"], "사건 직전")
         p.delete_mark(mark)
         self.assertEqual(p.marks(self.a), [])
+
+    def test_same_work_value_skips_catalog_write_after_expected_check(self):
+        p, asset = self.p, self.a
+        p.save_work(asset, "editor", {}, expected={})
+        self.assertEqual(p.work(asset, "editor"), {})
+
+        old_json = '{"10": [1, 2], "2": 0}'
+        with p.db(True) as db:
+            db.execute("UPDATE work SET value=? WHERE asset=? AND key='editor'", (old_json, asset))
+        existing = {10: [1, 2], 2: 0}
+        stamp = p.catalog_stamp()
+        p.save_work(asset, "editor", existing)
+        p.save_work(asset, "editor", existing, expected=existing)
+        with self.assertRaises(Conflict):
+            p.save_work(asset, "editor", existing, expected={})
+        self.assertEqual(p.rows("SELECT value FROM work"), [{"value": old_json}])
+        self.assertEqual(p.catalog_stamp(), stamp)
+
+        p.save_work(asset, "editor", None, expected=existing)
+        self.assertIsNone(p.work(asset, "editor", {}))
+        self.assertNotEqual(p.catalog_stamp(), stamp)
 
     def test_lost_and_relinked(self):
         self.p.path(self.a).unlink()

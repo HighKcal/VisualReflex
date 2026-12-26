@@ -764,11 +764,22 @@ class Project:
         if key.startswith("study:"):
             raise ValueError("조사 기록은 기존 행을 덮어쓸 수 없습니다.")
         with self.db(True) as db:
-            if expected is not _UNCONDITIONAL:
-                row = db.execute("SELECT value FROM work WHERE asset=? AND key=?", (asset, key)).fetchone()
-                actual = row["value"] if row else dumps({})
-                wanted = dumps(expected)
-                if actual != wanted and dumps(json.loads(actual)) != dumps(json.loads(wanted)):
-                    raise Conflict("다른 창에서 작업 기록을 변경했습니다. 현재 조건을 별도 파일로 저장하고 "
-                                   "최신 작업을 다시 여세요.")
-            db.execute("INSERT OR REPLACE INTO work VALUES(?,?,?)", (asset, key, dumps(value)))
+            row = db.execute("SELECT value FROM work WHERE asset=? AND key=?", (asset, key)).fetchone()
+            actual = row["value"] if row else "{}"
+
+            def matches(encoded):
+                if actual == encoded:
+                    return True
+                # JSON object keys from older editor states may sort as
+                # integers in memory and as strings after a round trip.
+                try:
+                    return dumps(json.loads(actual)) == dumps(json.loads(encoded))
+                except (ValueError, RecursionError):
+                    return False
+
+            if expected is not _UNCONDITIONAL and not matches(dumps(expected)):
+                raise Conflict("다른 창에서 작업 기록을 변경했습니다. 현재 조건을 별도 파일로 저장하고 "
+                               "최신 작업을 다시 여세요.")
+            encoded = dumps(value)
+            if not row or not matches(encoded):
+                db.execute("INSERT OR REPLACE INTO work VALUES(?,?,?)", (asset, key, encoded))

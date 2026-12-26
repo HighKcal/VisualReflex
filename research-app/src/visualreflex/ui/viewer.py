@@ -34,6 +34,7 @@ class Viewer(QWidget):
         self.position = self.cursor = self.token = 0
         self.start, self.stop = 0, 1
         self.selected = None
+        self._saved_view = None
         self.marks = []
         self.waiting = False
         self.seeking = False
@@ -274,8 +275,10 @@ class Viewer(QWidget):
 
     def _remember(self):
         if self.asset and self.index and self.rgb is not None:
-            self.project.save_work(self.asset, "view",
-                                   [self.position, self.start, self.stop, self.selected])
+            view = [self.position, self.start, self.stop, self.selected]
+            if view != self._saved_view:
+                self.project.save_work(self.asset, "view", view)
+                self._saved_view = view
 
     def select(self, asset, frame=None):
         self.pause()
@@ -283,6 +286,7 @@ class Viewer(QWidget):
         self.token += 1
         self.asset = asset
         self.index = self.rgb = self.source = self.selected = None
+        self._saved_view = None
         self.waiting = False
         self.pending_boundary = self.source_identity = None
         self._seeking(False)
@@ -331,6 +335,8 @@ class Viewer(QWidget):
             self.source_identity = file_identity(self.source)
             t = self.index.timeline
             last, a, b, selected = self.project.work(asset, "view", [0, 0, len(t), None])
+            last = max(0, min(last, len(t) - 1))
+            self._saved_view = [last, a, b, selected]
             self.selected = selected
             self.strip.set_source(t, self.index.thumbnails)
             self.view.set_aspect(float(Fraction(self.index.meta["sar"])))
