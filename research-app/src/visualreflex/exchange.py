@@ -385,19 +385,27 @@ def compare_releases(project: Project, before: str, after: str, progress=quiet):
         require(value["project"]["id"] == project.id, "다른 프로젝트의 판본입니다.")
         names = {item["id"]: item["name"] for item in value["tables"]["assets"]}
         rows = {r["id"]: dict(r, name=names[r["asset"]]) for r in event_rows(value)}
-        return rows, value["excluded"], value["policy"]
+        spans = defaultdict(list)
+        if "stream_inputs" in value:
+            sizes = {item["id"]: item["frames"] for item in value["tables"]["assets"]}
+            for a in value["stream_inputs"]:
+                spans[value["assignment"][a]].append((a, 0, sizes[a]))
+        else:
+            for row in rows.values():
+                spans[row["split"]].append((row["asset"], row["data"]["start"], row["data"]["stop"]))
+        return rows, value["excluded"], value["policy"], spans
 
     progress("기준 판본 읽기", 0, 2)
-    old, previous_exclusions, first = read(before)
+    old, previous_exclusions, first, old_spans = read(before)
     progress("대상 판본 읽기", 1, 2)
-    new, exclusions, second = read(after)
+    new, exclusions, second, new_spans = read(after)
     counts = {}
 
-    def count(rows):
-        return sum(stop - start for _, start, stop in _frame_ranges(rows))
+    def count(spans):
+        return sum(stop - start for _, start, stop in frame_ranges(spans))
 
     for split in SPLITS:
-        a, b = ([r for r in rows.values() if r["split"] == split] for rows in (old, new))
+        a, b = old_spans[split], new_spans[split]
         left, right, union = count(a), count(b), count(a + b)
         counts[split] = dict(before=left, after=right, added=union-left, removed=union-right)
 
@@ -523,6 +531,7 @@ def export_research(project, release, target, progress=quiet):
     """Create artwork-free input PNGs, aligned frame records, JSONL, CSV and COCO."""
     from .coco import export_coco
     value = snapshot(project, release)
+    require(value["policy"]["task"] != "stream", "연속 판본은 stream export로 내보내세요.")
     rows = event_rows(value)
     _guard_export(project, value)
     count = sum(1 for _ in _frame_keys(rows))
@@ -680,4 +689,6 @@ def _verify(folder, value, progress, *, expected=None, audit_frames=False):
 
 def verify_research(project: Project, release: str, folder: Path, progress=quiet, *, audit_frames=False):
     require(not folder.is_symlink(), "데이터셋 폴더에 링크를 사용할 수 없습니다.")
-    return _verify(folder, snapshot(project, release), progress, audit_frames=audit_frames)
+    value = snapshot(project, release)
+    require(value["policy"]["task"] != "stream", "연속 판본은 stream verify로 검증하세요.")
+    return _verify(folder, value, progress, audit_frames=audit_frames)

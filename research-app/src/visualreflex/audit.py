@@ -9,7 +9,7 @@ import re
 from zlib import crc32
 
 from .capture import validate_capture
-from .dataset import Policy, _plan, prior_groups, read_snapshot
+from .dataset import Policy, _plan, prior_groups, read_snapshot, stream_inputs
 from .edit import PreparedRenderer, Recipe
 from .effects import Filter
 from .labels import STATES, _Context, _REV, _current, _linked, _revision, _text, identity, validate_label
@@ -297,6 +297,13 @@ def verify_versions(db, progress=quiet):
         require(set(groups) == set(splits) == assets and set(locked) <= assets and set(v["included"]) <= owners.keys(),
                 "판본의 출처 묶음 또는 라벨이 누락되었습니다.")
         used = {groups[owners[k]] for k in v["included"]}
+        if v["policy"]["task"] == "stream":
+            inputs = stream_inputs({a["id"]: a for a in v["tables"]["assets"]}, Policy.from_dict(v["policy"]))
+            require(inputs and v.get("stream_inputs") == sorted(inputs) and
+                    all(owners[k] in inputs for k in v["included"]), "연속 판본의 입력 목록이 다릅니다.")
+            used.update(groups[a] for a in inputs)
+        else:
+            require("stream_inputs" not in v, "사건 판본에 연속 입력이 포함됐습니다.")
         exposure = locked.copy()
         chosen = {}
         for a, s in splits.items():

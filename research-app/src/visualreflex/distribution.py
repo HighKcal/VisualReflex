@@ -18,7 +18,7 @@ from .split import SPLITS
 METRICS = (
     ("groups", "출처 묶음", "group"), ("events", "사건 ID", "event"),
     ("assets", "입력 영상", "video"), ("labels", "승인 주석", "label"),
-    ("frames", "입력 PNG", "frame"), ("box_frames", "박스가 있는 장", "frame"),
+    ("frames", "입력 프레임", "frame"), ("box_frames", "박스가 있는 장", "frame"),
     ("boxes", "COCO 객체 박스", "box"),
     ("hit", "접촉", "label"), ("clear", "비접촉", "label"), ("outcome_unknown", "접촉 판단 불가", "label"),
     ("danger", "위험", "label"), ("safe", "비위험", "label"), ("risk_unknown", "위험 판단 불가", "label"),
@@ -76,6 +76,9 @@ def distribution(selection: Plan | dict, progress=quiet) -> Distribution:
         latest = {r["annotation"]: r["data"] for r in tables["revisions"]}
         for key in selection["included"]:
             by_asset[owners[key]].append(latest[key])
+    if policy.task == "stream":
+        for asset in selection.inputs if isinstance(selection, Plan) else selection["stream_inputs"]:
+            by_asset.setdefault(asset, [])
     parts = {s: Counter(counts[s]) for s in SPLITS}
     events = {s: defaultdict(set) for s in SPLITS}
     for j, (a, labels) in enumerate(by_asset.items()):
@@ -106,7 +109,8 @@ def distribution(selection: Plan | dict, progress=quiet) -> Distribution:
                 if obs.box:
                     boxes.add((i, event, subject))
                     frames.add(i)
-        row["frames"] += sum(stop - start for _, start, stop in frame_ranges(spans))
+        row["frames"] += (info["frames"] if policy.task == "stream" else
+                          sum(stop - start for _, start, stop in frame_ranges(spans)))
         row["box_frames"] += len(frames)
         row["boxes"] += len(boxes)
     for s in SPLITS:

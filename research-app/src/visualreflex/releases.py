@@ -19,6 +19,7 @@ from .project import Project, _copy, dumps, new_folder, now, pack, title, uid, u
 
 LEGACY_FORMAT = "visualreflex.local/1"
 FORMAT = "visualreflex.local/2"
+EXTENDED_FORMAT = "visualreflex.local/3"
 MAX_MANIFEST = 512 * 2**20
 # Closed, typed row shapes. Import never executes SQL or accepts paths from the manifest.
 _TABLES = {
@@ -80,6 +81,7 @@ def _inputs(db):
 
 def _selection(plan: Plan):
     return {"policy": plan.policy.to_dict(), "assignment": plan.assignment, "locked": plan.locked,
+            **({"stream_inputs": sorted(plan.inputs)} if plan.policy.task == "stream" else {}),
             "exposure": plan.exposure, "groups": plan.graph.groups, "included": sorted(plan.included),
             "excluded": plan.excluded, "counts": plan.counts(), "warnings": plan.warnings}
 
@@ -126,7 +128,8 @@ def freeze(project: Project, name: str, preview: Plan, progress=quiet, *, refere
         # Persist only matched aliases, in this transaction. The standalone
         # archive has no earlier release bodies from which to recover them.
         db.executemany("INSERT OR IGNORE INTO import_groups VALUES(?,?)", sorted(fresh.graph.resolved))
-        value = {"format": FORMAT, "id": uid(), "name": name, "created": now(),
+        fmt = EXTENDED_FORMAT if fresh.policy.task == "stream" else FORMAT
+        value = {"format": fmt, "id": uid(), "name": name, "created": now(),
                  "previous": previous, **_inputs(db), **_selection(fresh)}
         if previous:
             history = prior_groups(value["groups"], old["groups"], old["exposure"], old.get("prior_groups", {}))
@@ -179,6 +182,21 @@ def review_export(project: Project, value: dict) -> tuple[Plan, list[str]]:
     reasons = []
     if conflicts:
         reasons.append("현재 연결과 과거 분할 충돌  ·  " + conflicts[0])
+    if value["policy"]["task"] == "stream":
+        with project.db() as db:
+            clocks = {a: parse_json(v) for a, v in db.execute(
+                "SELECT asset,value FROM work WHERE key='capture' AND value!='null'")}
+        original = {r["id"]: r for r in value["tables"]["assets"]}
+        changed_sources = [a for a in value["stream_inputs"] if a not in current.inputs or
+                           any(original[a][k] != current.assets[a][k]
+                               for k in ("sha256", "origin", "frames", "session")) or
+                           not same(value["capture"].get(a), clocks.get(a))]
+        if changed_sources:
+            reasons.append(f"연속 원본의 사용권·출처·구성·촬영 시계 변경 {len(changed_sources)}편")
+        selected = set(value["stream_inputs"])
+        added = {k for k in current.included - included if current.revisions[k].asset in selected}
+        if added:
+            reasons.append(f"기존 영상에 새 승인 주석 {len(added)}건 · 연속 판본을 다시 고정하세요.")
     changed = []
     for key in sorted(included):
         r = current.revisions.get(key)
@@ -226,9 +244,13 @@ def _load_manifest(folder):
     body = manifest.read_bytes()
     require(hashlib.sha256(body).hexdigest() == checksum, "보관본 목차의 내용 지문이 다릅니다.")
     data = parse_json(body.decode("utf-8"))
-    require(type(data) is dict and set(data) in (_KEYS, _KEYS | {"prior_groups"})
-            and data["format"] in (FORMAT, LEGACY_FORMAT),
+    require(type(data) is dict and _KEYS <= set(data)
+            and set(data) <= _KEYS | {"prior_groups", "stream_inputs"}
+            and data["format"] in (FORMAT, LEGACY_FORMAT, EXTENDED_FORMAT),
             "알 수 없는 보관본 형식 또는 판본입니다.")
+    require(("stream_inputs" in data) == (data["policy"]["task"] == "stream")
+            and (data["format"] == EXTENDED_FORMAT) == ("stream_inputs" in data),
+            "연속 입력의 과제와 보관 판본이 다릅니다.")
     require(digest(data) == checksum, "기준 보관본의 JSON 표기가 일치하지 않습니다.")
     identifier(data["id"])
     title(data["name"])
@@ -237,7 +259,7 @@ def _load_manifest(folder):
             "이전 판본 지문이 잘못되었습니다.")
     if "prior_groups" in data:
         groups = set(data["groups"].values())
-        require(data["format"] == FORMAT and data["previous"] and type(data["prior_groups"]) is dict
+        require(data["format"] != LEGACY_FORMAT and data["previous"] and type(data["prior_groups"]) is dict
                 and all(key in groups and type(items) is list and items and key not in items
                         and all(re.fullmatch("[0-9a-f]{64}", g) for g in items)
                         and sorted(set(items)) == items for key, items in data["prior_groups"].items()),

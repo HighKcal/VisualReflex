@@ -197,7 +197,12 @@ class SplitPanel(QWidget):
             toggle.setChecked(getattr(policy, key))
 
     def changed(self, *_):
-        self.toggles["composites"].setEnabled(self.toggles["derivatives"].isChecked())
+        stream = self.task.currentData() == "stream"
+        self.toggles["derivatives"].setEnabled(not stream)
+        self.toggles["composites"].setEnabled(not stream and self.toggles["derivatives"].isChecked())
+        if stream:
+            self.toggles["derivatives"].setChecked(False)
+            self.toggles["composites"].setChecked(False)
         self.freeze.setEnabled(False)
         self.stats.setEnabled(False)
         self.cross.setEnabled(False)
@@ -316,7 +321,7 @@ class VersionPanel(QWidget):
         l.addWidget(self.result)
         l.addWidget(row(self.backup, None, self.verify, self.export))
         l.addWidget(_note("로컬 보관본에는 검수 이력, 참조 영상, 보관함과 미작업 자료도 들어갑니다. "
-                            "연구용 출력은 선택한 승인 구간의 입력 PNG, 별도 CSV·JSONL과 COCO 박스입니다. "
+                            "사건 판본은 승인 구간을, 연속 판본은 허용 원본을 처음부터 끝까지 출력합니다. "
                             "텍스트 메모와 권리 범위를 확인하고 로컬 전용 자료는 공유하지 마세요."))
 
     def key(self):
@@ -355,6 +360,9 @@ class VersionPanel(QWidget):
             v = snapshot(self.project, key)
             counts = v["counts"]
             policy = Policy.from_dict(v["policy"])
+            self.stream = policy.task == "stream"
+            self.export.setText("연속 입력 내보내기" if self.stream else "연구용 내보내기")
+            self.verify.setText("연속 입력 검증" if self.stream else "연구용 파일 검증")
             when = datetime.fromisoformat(v["created"]).astimezone().strftime("%Y-%m-%d  %H:%M:%S %Z")
             fingerprint = self.project.rows("SELECT sha256 FROM releases WHERE id=?", (key,))[0]["sha256"]
             fields = [
@@ -438,17 +446,26 @@ class VersionPanel(QWidget):
     def export_action(self):
         key = self.key()
         if key:
-            folder = _target(self, "연구용 PNG·JSONL·CSV·COCO", f"dataset-{key[:8]}")
+            folder = (_target(self, "연속 원본과 비공개 평가 자료", f"{key[:8]}.vrstream") if self.stream else
+                      _target(self, "연구용 PNG·JSONL·CSV·COCO", f"dataset-{key[:8]}"))
             if folder:
                 self.research_job(key, folder, True)
 
     def verify_action(self):
         key = self.key()
-        folder = QFileDialog.getExistingDirectory(self, "dataset.json이 있는 연구용 폴더")
+        folder = QFileDialog.getExistingDirectory(self, "검증할 연구용 출력 폴더")
         if key and folder:
             self.research_job(key, Path(folder), False)
 
     def research_job(self, key, folder, write):
+        if self.stream:
+            from ..streams import export_stream, verify_stream
+            fn = export_stream if write else verify_stream
+            result = run_job(self, "연속 입력과 시각 대조", lambda p: fn(self.project, key, folder, p))
+            self._finish((f"연속 원본 {result['streams']:,}편 · {result['frames']:,}장 · "
+                          f"private 폴더는 평가 전용입니다.  {folder}\n"
+                          f"목차 SHA-256  {result['manifest_sha256']}") if result is not None else "")
+            return
         fn = export_research if write else verify_research
         result = run_job(self, "입력과 정답 대조", lambda p: fn(self.project, key, folder, p))
         self._finish((f"고정 판본 파일 검증 통과  ·  {result['frames']:,}장  ·  사건 주석 {result['labels']:,}개  ·  "

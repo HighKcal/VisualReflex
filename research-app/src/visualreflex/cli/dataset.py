@@ -233,14 +233,15 @@ def _groups(ctx, args):
 def _selection(ctx, args):
     preview, tables, _ = _load(ctx, args.plan)
     _compare(ctx, preview, tables)
-    keys = {"included": preview.included, "excluded": preview.excluded,
-            None: preview.included | preview.excluded.keys()}[args.status]
+    selected = preview.included | preview.inputs if preview.policy.task == "stream" else preview.included
+    keys = {"included": selected, "excluded": preview.excluded,
+            None: selected | preview.excluded.keys()}[args.status]
     result = page(sorted(keys), args)
     items = []
     for key in result["items"]:
         revision = preview.revisions.get(key)
         a = revision.asset if revision else key
-        included = key in preview.included
+        included = key in selected
         row = dict(asset=a, name=preview.assets[a]["name"], group=preview.graph.groups[a],
                    split=preview.assignment[a], included=included, reason=preview.excluded.get(key),
                    origin=preview.origins[a], kind=preview.assets[a]["kind"], composite=a in preview.composite)
@@ -249,6 +250,8 @@ def _selection(ctx, args):
             row.update(id=key, rev=revision.rev, state=revision.state, stale=revision.stale, event=label.event,
                        subject=label.subject, target=label.target, start=label.start, stop=label.stop,
                        outcome=label.outcome, risk=label.risk)
+        if preview.policy.task == "stream":
+            row["unit"] = "annotation" if revision else "source"
         items.append(row)
     return dict(result, issues=preview.issues, items=items)
 
@@ -306,7 +309,7 @@ def register(add):
     source.add_argument("--from-version", help="이 판본의 조건으로 현재 자료를 재계산")
     source.add_argument("--from-plan", help="저장한 조건·배정·대조 파일을 유지")
     p.add_argument("--out", help="검토와 판본 고정에 사용할 새 계획 JSON 경로")
-    p.add_argument("--task", choices=TASKS, help="관측 전체 / 접촉 확정 / 위험 확정 / 박스 관측")
+    p.add_argument("--task", choices=TASKS, help="관측 전체 / 접촉 확정 / 위험 확정 / 박스 관측 / 원본 전체 연속 입력")
     p.add_argument("--ratios", type=int, nargs=3, metavar=("TRAIN", "VAL", "TEST"), help="입력 영상 수 기준 정수 비중")
     p.add_argument("--seed", type=int, help="배정 시드")
     for key, text in (("group-sessions", "같은 세션 묶기"), ("local", "로컬 연구 전용 포함"),

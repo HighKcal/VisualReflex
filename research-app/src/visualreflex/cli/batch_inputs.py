@@ -19,6 +19,7 @@ INTERNAL = {
     "label show", "label history", "label trace", "label submit", "label return", "label refresh",
     "duplicates list", "duplicates compare", "duplicates decide", "release list", "release show",
     "release check", "release export", "release archive", "release compare",
+    "stream export",
 }
 EXTERNAL = {
     "project verify": {"against": "file"},
@@ -28,7 +29,7 @@ EXTERNAL = {
     "review queue": {"events": "json"}, "review verify": {"folder": "review"},
     "label import": {"file": "file", "frames": "frames"},
     "dataset plan": {"from_plan": "plan", "reference": "reference"},
-    "release verify": {"folder": "research"},
+    "release verify": {"folder": "research"}, "stream verify": {"folder": "research"},
     **{f"edit {action}": {"queue": "file", "motion": "json"} for action in ("plan", "render", "preview")},
     **{f"label {action}": {"data": "json", "track": "json"} for action in ("draft", "revise")},
     **{f"dataset {action}": {"plan": "plan"}

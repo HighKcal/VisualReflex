@@ -15,7 +15,7 @@ from .split import SplitGraph, SPLITS
 from .timing import Sync
 
 TASKS = {"observation": "승인한 관측 전체", "contact": "접촉 여부 확정", "risk": "위험 여부 확정",
-         "box": "객체 박스 관측"}
+         "box": "객체 박스 관측", "stream": "연속 입력 · 원본 전체"}
 SPLIT_NAMES = {"train": "학습", "val": "검증", "test": "시험"}
 
 
@@ -56,6 +56,9 @@ class Policy:
         for flag in (self.group_sessions, self.local, self.simulations, self.derivatives, self.composites):
             if type(flag) is not bool:
                 raise ValueError("데이터셋 옵션을 확인하세요.")
+        if self.task == "stream":
+            object.__setattr__(self, "derivatives", False)
+            object.__setattr__(self, "composites", False)
 
     def to_dict(self):
         return {**asdict(self), "ratios": list(self.ratios)}
@@ -63,6 +66,29 @@ class Policy:
     @classmethod
     def from_dict(cls, obj):
         return cls(**{**obj, "ratios": tuple(obj["ratios"])})
+
+
+def stream_exclusion(info, policy):
+    """Choose complete sources independently of where events have been marked."""
+    if info["kind"] != "original":
+        return "연속 입력은 원본만 선택"
+    if info["role"] != "input":
+        return "참조용 영상"
+    if info["archived"]:
+        return "보관함"
+    if info["origin"] not in ("recording", "simulation"):
+        return "원본 출처 미지정"
+    if info["origin"] == "simulation" and not policy.simulations:
+        return "모의 자료 제외"
+    if info["rights"] == "local" and not policy.local:
+        return "로컬 전용"
+    if info["rights"] not in ("allowed", "local"):
+        return "사용권 검토 대기"
+    return None
+
+
+def stream_inputs(assets, policy):
+    return {a for a, info in assets.items() if not stream_exclusion(info, policy)}
 
 
 @dataclass
@@ -83,6 +109,8 @@ class Plan:
 
     @property
     def inputs(self):
+        if self.policy.task == "stream":
+            return stream_inputs(self.assets, self.policy)
         return {self.revisions[key].asset for key in self.included}
 
     @property
@@ -97,10 +125,11 @@ class Plan:
 
     def counts(self):
         rows = Counter()
+        inputs = self.inputs
         for split in SPLITS:
             selected = [self.revisions[k] for k in self.included
                         if self.assignment[self.revisions[k].asset] == split]
-            assets = {r.asset for r in selected}
+            assets = {a for a in inputs if self.assignment[a] == split}
             rows[split] = {
                 "groups": len({self.graph.groups[a] for a in assets}),
                 "events": len({identity(r.label.event) for r in selected}),
@@ -161,6 +190,8 @@ def _exclude(r, ctx, assets, parents, policy, conflicts):
     if r.id in conflicts:
         return "같은 사건·물체·표적의 판정 충돌"
     item = assets[r.asset]
+    if policy.task == "stream" and (reason := stream_exclusion(item, policy)):
+        return reason
     if item["archived"]:
         return "보관함"
     if item["role"] == "reference":
@@ -367,10 +398,16 @@ def _plan(db, policy: Policy, *, locked=None, assignment=None, previous=None, hi
             excluded[r.id] = cause
         else:
             included.add(r.id)
-    for a in unworked:
-        excluded[a] = "미작업"
-    inputs = {current[k].asset for k in included}
     warnings = []
+    if policy.task == "stream":
+        inputs = stream_inputs(assets, policy)
+        for a in assets.keys() - inputs:
+            excluded[a] = stream_exclusion(assets[a], policy)
+        warnings.append("연속 입력은 미작업을 포함한 허용 원본 전체입니다. 미검수 구간은 비위험으로 집계하지 않습니다.")
+    else:
+        for a in unworked:
+            excluded[a] = "미작업"
+        inputs = {current[k].asset for k in included}
     issues = list(_observation_issues(current, included, assets, warnings))
     if assignment is None:
         try:
@@ -380,8 +417,11 @@ def _plan(db, policy: Policy, *, locked=None, assignment=None, previous=None, hi
             issues.append(str(exc))
             assignment = graph.assign(ratios=policy.ratios, seed=policy.seed, included=inputs)
     issues.extend(graph.audit(assignment, locked=locked))
-    if not included:
-        issues.append("선택한 조건에 맞는 승인 라벨이 없습니다.")
+    if not inputs:
+        issues.append("선택한 조건에 맞는 원본 입력이 없습니다." if policy.task == "stream" else
+                      "선택한 조건에 맞는 승인 라벨이 없습니다.")
+    if policy.task == "stream" and not policy.group_sessions:
+        issues.append("연속 입력은 같은 촬영 세션을 하나의 분할에 두세요.")
     missing = [SPLIT_NAMES[s] for s, w in zip(SPLITS, policy.ratios)
                if w and not any(assignment.get(a) == s for a in inputs)]
     warnings.extend(_reference_warnings(current, included, ctx))
