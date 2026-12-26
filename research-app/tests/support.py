@@ -19,6 +19,19 @@ def sample(i, width=160, height=90, variant=0, blank=False):
     return rgb
 
 
+def without_pts(path):
+    """A raw elementary stream has no container presentation timestamps."""
+    with av.open(str(path), "w", format="h264") as out:
+        stream = out.add_stream("libx264", rate=30)
+        stream.cctx.width, stream.cctx.height, stream.cctx.pix_fmt = 160, 90, "yuv420p"
+        for i in range(6):
+            frame = av.VideoFrame.from_ndarray(sample(i, blank=True), format="rgb24")
+            frame.pts, frame.time_base = i, Fraction(1, 30)
+            out.mux(stream.encode(frame))
+        out.mux(stream.encode())
+    return path
+
+
 def movie(path: Path, count=24, *, variant=0, blank=False, h264=False, keyint=12, rotate=0,
           mirror=False, size=(160, 90), sar=Fraction(1), start=0):
     base = Fraction(1, 90000)

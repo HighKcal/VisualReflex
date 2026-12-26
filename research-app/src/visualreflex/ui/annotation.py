@@ -82,8 +82,10 @@ class AnnotationDialog(QDialog):
         self.info = project.asset(asset)
         self.source = _source(project, self.info)
         self.detached = json.loads(self.source["meta"]).get("studio_tag") == EDIT_TAG
-        self.synthetic = self.detached or self.info["kind"] == "composite" or (
-            json.loads(self.info["recipe"] or "{}").get("physical_truth") == "invalid")
+        recipe = json.loads(self.info["recipe"] or "{}")
+        self.inherited_time = bool(recipe.get("estimated_time"))
+        self.synthetic = (self.detached or self.info["kind"] == "composite"
+                          or recipe.get("physical_truth") == "invalid")
         self.index, self.path = project.index(asset), project.path(asset)
         self.timeline = self.index.timeline
         self.timeline.check(start, stop)
@@ -400,9 +402,7 @@ class AnnotationDialog(QDialog):
             self.ordinal.setValue(i + 1)
         t = self.timeline
         self.elapsed.setText(clock(t.times[i]))
-        pts = t.stamps[i].pts
-        self.pts.setText(f"표시 시각   ·   PTS {pts if pts is not None else '누락'} × {t.base}초"
-                         + ("   ·   " + t.issues[i] + " / 재생 시각 추정" if i in t.issues else ""))
+        self.pts.setText("표시 시각   ·   " + t.stamp_text(i, inherited=self.inherited_time))
         self.pts.setToolTip(self.pts.text())
         self._availability()
         if self._follow:

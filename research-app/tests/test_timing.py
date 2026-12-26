@@ -9,6 +9,15 @@ def timeline(pts, duration=20):
 
 
 class TimingTests(unittest.TestCase):
+    def test_estimate_note_distinguishes_instants_durations_and_ancestors(self):
+        for pts in ([None, 20, 40], [0, None, 40], [0, 20, 20, 15], [0, 20, 40]):
+            for length in (None, 10):
+                t = timeline(pts, length)
+                for i in range(len(t)):
+                    self.assertEqual(bool(t.estimate_note(i)), t.estimated(i))
+                    self.assertEqual(bool(t.estimate_note(i, interval=False)), i in t.issues or 0 in t.issues)
+                    self.assertIn("상위", t.estimate_note(i, inherited=True))
+
     def test_variable_hold_and_endpoints(self):
         t = timeline([100, 133, 183, 200])
         self.assertTrue(t.variable)

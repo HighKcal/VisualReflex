@@ -5,12 +5,11 @@ from hashlib import sha256
 import json
 from unittest.mock import patch
 
-import av
 import cv2
 import numpy as np
 
 from cli_support import CliCase
-from support import sample
+from support import without_pts
 from visualreflex.audit import verify_project
 from visualreflex.cli import edit
 from visualreflex.cli.common import Context, Problem
@@ -277,16 +276,7 @@ class EditTests(CliCase):
         self.assertEqual(len(self.p.assets()), 3)
 
     def test_ancestor_time_estimates_survive_fixed_grid_and_plate_reuse(self):
-        path = self.root / "missing-pts.h264"
-        with av.open(str(path), "w", format="h264") as out:
-            stream = out.add_stream("libx264", rate=30)
-            stream.cctx.width, stream.cctx.height, stream.cctx.pix_fmt = 160, 90, "yuv420p"
-            for i in range(6):
-                frame = av.VideoFrame.from_ndarray(sample(i, blank=True), format="rgb24")
-                frame.pts, frame.time_base = i, Fraction(1, 30)
-                out.mux(stream.encode(frame))
-            out.mux(stream.encode())
-        original = self.p.import_video(path)
+        original = self.p.import_video(without_pts(self.root / "missing-pts.h264"))
         self.assertTrue(self.p.index(original).timeline.issues)
         derived = render(self.p, original, "고정 격자", Recipe(0, 6, fps="30"))
         self.assertFalse(self.p.index(derived).timeline.issues)

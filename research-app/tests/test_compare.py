@@ -14,7 +14,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
-from support import movie, sample
+from support import movie, sample, without_pts
 from visualreflex.edit import Recipe
 from visualreflex.project import Project
 from visualreflex.render import render
@@ -66,6 +66,16 @@ class CompareTests(unittest.TestCase):
         self.assertFalse(d.play.isEnabled())
         self.assertIn("비교할 영상", d.notice.text())
         self.assertFalse(self.open(self.a, -1).play.isEnabled())
+
+    def test_comparison_distinguishes_raw_missing_and_inherited_time(self):
+        original = self.project.import_video(without_pts(self.root / "raw.h264"))
+        child = render(self.project, original, "격자", Recipe(0, 6, fps="30"))
+        d = self.open(child, 2)
+        self.assertIn("상위 시각 추정", d.pos_a.pts.text())
+        self.assertIn("PTS 누락", d.pos_b.pts.text())
+        d.choice.setCurrentIndex(d.choice.findData(self.a))
+        self.wait(d)
+        self.assertNotIn("추정", d.pos_b.pts.text())
 
     def test_time_linked_and_independent_one_based_controls(self):
         b = self.add_video("측면", 5, variant=1, start=12000)

@@ -13,7 +13,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QDialog, QLabel, QPushButton
 
-from support import movie, sample
+from support import movie, sample, without_pts
 from visualreflex.edit import Motion, Recipe
 from visualreflex.effects import Look, measurements
 from visualreflex.media import Cancelled
@@ -119,9 +119,31 @@ class InspectorTests(unittest.TestCase):
         self.assertIsNone(d.record.frame(1)["pts"])
         self.assertEqual(d.record.frame(1)["elapsed_seconds"], "1/50")
         self.assertEqual(d.record.frame(4)["pts"], 115)
+        self.assertIn("길이 추정", d.record.frame(0)["issue"])
+        self.assertIn("PTS 누락", d.record.frame(1)["issue"])
+        self.assertFalse(d.record.frame(5)["issue"])
         self.assertIn("추정", d.record.frame(7)["issue"])
         self.assertEqual(d.record.details()["timestamp_issues"],
                          {"PTS 누락": 1, "PTS 중복": 1, "PTS 역행": 1})
+
+    def test_time_estimates_survive_two_renders_in_ledger_and_export(self):
+        original = self.project.import_video(without_pts(self.root / "raw.h264"))
+        child = render(self.project, original, "격자", Recipe(0, 6, fps="30"))
+        grandchild = render(self.project, child, "편집", Recipe(0, 6))
+        for asset in (child, grandchild):
+            d = self.dialog(asset, index=3)
+            self.assertFalse(d.record.t.issues)
+            self.assertTrue(any("상위 시각 추정" in w.text() for w in d.findChildren(QLabel)))
+            path = self.root / (asset + ".csv")
+            d.record.save(path)
+            with path.open(encoding="utf-8-sig") as stream:
+                rows = list(csv.DictReader(stream))
+            self.assertEqual(len(rows), 6)
+            for i, row in enumerate(rows):
+                self.assertEqual(int(row["pts"]), d.record.t.stamps[i].pts)
+                self.assertIn("상위 시각 추정", row["issue"])
+                self.assertEqual(row["estimated_time"], "True")
+        self.assertFalse(self.dialog().record.frame(2)["estimated_time"])
 
     def test_repeat_omission_and_nested_source_ledger(self):
         recipe = Recipe(0, 8, Look(noise=2, seed=123), fps="60", stride=2)

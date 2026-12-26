@@ -62,7 +62,7 @@ class _Table(QAbstractTableModel):
             return str(i + 1)
         if col == 1:
             if role == Qt.ToolTipRole:
-                return f"PTS {self.trace.t.stamps[i].pts} × {self.trace.t.base}초   {self.trace.t.issues.get(i, '')}"
+                return self.trace.t.stamp_text(i, inherited=self.trace.estimated, interval=False)
             return ("≈ " if self.trace.uncertain(i) else "") + clock(self.trace.t.times[i])
         obs = self.trace.track.get(i)
         if col == 2:

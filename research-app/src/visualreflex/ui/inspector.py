@@ -118,9 +118,8 @@ class _Record:
     def frame(self, i):
         t = self.t
         s = t.stamps[i]
-        issue = t.issues.get(i, "")
-        if i == len(t) - 1 and t.estimated_tail:
-            issue = (issue + " · 길이 추정").strip(" ·")
+        inherited = bool((self.recipe or {}).get("estimated_time"))
+        issue = t.estimate_note(i, inherited=inherited)
         result = dict(asset=self.info["id"], ordinal=i, number=i + 1,
                       pts=s.pts, time_base=str(t.base), duration_ticks=s.duration,
                       elapsed_seconds=str(t.times[i]), display_clock=clock(t.times[i]),
@@ -148,6 +147,7 @@ class _Record:
                     n = rows[n][0]
                 result.update(root_id=parent, root_ordinal=n, root_pts=pt.stamps[n].pts,
                               root_base=str(pt.base))
+        result["estimated_time"] = inherited or t.estimated(i)
         return result
 
     def details(self):

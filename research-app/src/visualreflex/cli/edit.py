@@ -14,7 +14,7 @@ from ..edit import MAX_OUTPUT_FRAMES, PreparedRenderer, Recipe
 from ..effects import COLOR_FIELDS, Filter
 from ..media import Cancelled, Reader, check_files
 from ..motion import Box
-from ..project import dumps, new_output, title
+from ..project import dumps, inherited_time, new_output, title
 from ..queuefile import read_queue, write_queue
 from ..render import _schedule, edit_provenance, render, reproduce, saved_edit
 from ..series import (APPROACH, NAMES, TEMPO_SCOPES, check_motion_output, combinations, motion_quality,
@@ -283,7 +283,7 @@ def plan(ctx, args):
 
 
 def _estimated(info, timeline, ordinal):
-    return bool(json.loads(info["recipe"] or "{}").get("estimated_time")) or timeline.estimated(ordinal)
+    return inherited_time(info) or timeline.estimated(ordinal)
 
 
 def _output_box(geometry, box):

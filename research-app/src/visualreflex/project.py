@@ -252,6 +252,11 @@ def _copy_into(source, out, progress, phase):
         return stored
 
 
+def inherited_time(info):
+    """The saved edit may depend on an inferred parent or plate schedule."""
+    return bool(json.loads(info["recipe"] or "{}").get("estimated_time"))
+
+
 def check_origin(meta, origin):
     if meta.get("studio_tag") == EDIT_TAG and origin != "unspecified":
         raise ValueError("계보가 없는 Studio 편집본입니다. 원본 프로젝트를 열거나 로컬 보관본을 복원하세요.")

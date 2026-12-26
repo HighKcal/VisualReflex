@@ -89,8 +89,27 @@ class Timeline:
 
     def estimated(self, i: int) -> bool:
         """Whether either endpoint of this display interval used inferred timing."""
-        return (0 in self.issues or i in self.issues or i + 1 in self.issues
-                or (i + 1 == len(self) and self.estimated_tail))
+        return 0 in self.issues or i in self.issues or self._inferred_end(i)
+
+    def _inferred_end(self, i: int) -> bool:
+        return i + 1 in self.issues or (i + 1 == len(self) and self.estimated_tail)
+
+    def estimate_note(self, i: int, *, inherited=False, interval=True) -> str:
+        """Separate a repaired timestamp, an inferred duration and an edit dependency."""
+        notes = ["상위 시각 추정"] if inherited else []
+        if i in self.issues:
+            notes.append(self.issues[i] + " · 표시 시각 추정")
+        elif 0 in self.issues:
+            notes.append("표시 기준점 추정")
+        if interval and self._inferred_end(i):
+            notes.append("길이 추정")
+        return " · ".join(notes)
+
+    def stamp_text(self, i: int, *, inherited=False, interval=True) -> str:
+        pts = self.stamps[i].pts
+        raw = f"PTS {pts} × {self.base}초" if pts is not None else f"1틱 = {self.base}초"
+        note = self.estimate_note(i, inherited=inherited, interval=interval)
+        return raw + (" · " + note if note else "")
 
     def check(self, start: int, stop: int) -> None:
         if not 0 <= start < stop <= len(self):

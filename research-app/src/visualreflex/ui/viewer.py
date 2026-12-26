@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (
     QStackedWidget, QVBoxLayout, QWidget,
 )
 
-from ..project import Project
+from ..project import Project, inherited_time
 from ..media import file_identity
 from ..frames import extract, verify_extraction
 from ..timing import clock
@@ -330,7 +330,9 @@ class Viewer(QWidget):
             self.index = self.project.index(asset)
             if not self.source.is_file():
                 raise FileNotFoundError("프로젝트의 영상 보관본이 누락되었습니다. 같은 원본을 다시 연결하세요.")
-            if self.source.stat().st_size != self.project.asset(asset)["size"]:
+            info = self.project.asset(asset)
+            self.inherited_time = inherited_time(info)
+            if self.source.stat().st_size != info["size"]:
                 raise ValueError("영상 보관본의 크기가 변경되었습니다.")
             self.source_identity = file_identity(self.source)
             t = self.index.timeline
@@ -439,8 +441,10 @@ class Viewer(QWidget):
             self.position_info.setText(f"({x}, {y})  ·  RGB {r} {g} {b}")
         else:
             t = self.index.timeline
-            issue = "   ⚠ " + t.issues[self.position] if self.position in t.issues else ""
-            self.position_info.setText(f"{float(t.end):.3f}초    ·    PTS {t.stamps[self.position].pts}{issue}")
+            note = t.estimate_note(self.position, inherited=self.inherited_time)
+            pts = t.stamps[self.position].pts
+            raw = f"    ·    PTS {pts}" if pts is not None else ""
+            self.position_info.setText(f"{float(t.end):.3f}초{raw}" + (f"   ⚠ {note}" if note else ""))
 
     def seek(self, i):
         self.pause()

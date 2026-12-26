@@ -18,8 +18,10 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QFileDialog, QInputDialog, QMenu, QMessageBox
 
 from cli_support import VR
-from support import movie, sample, two_streams
+from support import movie, sample, two_streams, without_pts
+from visualreflex.edit import Recipe
 from visualreflex.media import Reader, file_hash
+from visualreflex.render import render
 from visualreflex.ui import editor, jobs, library, viewer, window
 from visualreflex.ui.inspector import Inspector
 from visualreflex.ui.theme import apply_theme
@@ -201,6 +203,21 @@ class StudioCase(unittest.TestCase):
 
 
 class StudioTests(StudioCase):
+    def test_time_warning_follows_active_clip_and_hover(self):
+        raw = self.p.import_video(without_pts(self.root / "raw.h264"))
+        child = render(self.p, raw, "격자", Recipe(0, 6, fps="30"))
+        control = self.p.import_video(self.clip())
+        for asset, warning in [(raw, "PTS 누락"), (child, "상위 시각 추정"), (control, "")]:
+            self.v.select(asset, frame=2)
+            self.ready(2)
+            self.v._hovered(0, 0)
+            self.assertIn("RGB", self.v.position_info.text())
+            self.v._hovered(-1, -1)
+            text = self.v.position_info.text()
+            self.assertEqual("추정" in text, bool(warning))
+            if warning:
+                self.assertEqual(text.count(warning), 1)
+
     def test_project_switch_rejected_on_link_keeps_previous_frame_and_session(self):
         from visualreflex.project import Project, ProjectBusy, writer_lock
         a = self.import_clips(self.clip())

@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..media import Cancelled, Reader
-from ..project import Project
+from ..project import Project, inherited_time
 from ..timing import Sync, clock
 from .controls import FrameView
 from .guide import context_help
@@ -122,6 +122,7 @@ class _Position(QWidget):
 
     def __init__(self, side):
         super().__init__()
+        self.inherited = False
         self.time = label("", "number")
         self.time.setToolTip("첫 장부터 계산한 상대 표시 시각")
         self.pts = label("", "muted")
@@ -158,11 +159,7 @@ class _Position(QWidget):
             self.pts.clear()
         else:
             self.time.setText(clock(timeline.times[n]))
-            stamp = timeline.stamps[n]
-            text = f"PTS {stamp.pts if stamp.pts is not None else '미상'} × {timeline.base}"
-            if n in timeline.issues:
-                text += f" · {timeline.issues[n]} · 표시 시각 추정"
-            self.pts.setText(text)
+            self.pts.setText(timeline.stamp_text(n, inherited=self.inherited))
         self.pts.setToolTip(self.pts.text())
 
 
@@ -220,7 +217,9 @@ class CompareDialog(QDialog):
         try:
             self.left = project.index(asset)
             self.left.timeline.check(index, index + 1)
-            self.name.setText(project.asset(asset)["name"])
+            info = project.asset(asset)
+            self.pos_a.inherited = inherited_time(info)
+            self.name.setText(info["name"])
             self.name.setToolTip(self.name.text())
             assets = [item for item in project.assets() if item["id"] != asset]
             if not assets:
@@ -373,6 +372,7 @@ class CompareDialog(QDialog):
         self.choice.setToolTip(self.choice.currentText())
         try:
             self.right = self.project.index(self.other)
+            self.pos_b.inherited = inherited_time(self.project.asset(self.other))
             self.source = None
             for child, parent, left_is_child in (
                 (self.asset, self.other, True), (self.other, self.asset, False)

@@ -13,7 +13,7 @@ from PySide6.QtCore import QCoreApplication, QEvent, QEventLoop, QPointF, QSetti
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QMessageBox
 
-from support import movie, sample
+from support import movie, sample, without_pts
 from visualreflex.edit import Motion, Recipe
 from visualreflex.effects import Look
 from visualreflex.labels import Label, LabelBook, Observation
@@ -153,6 +153,14 @@ class AnnotationTests(unittest.TestCase):
         r = self.book.save(self.a, value, "작성자")
         r = self.book.transition(r.id, r.rev, "submitted", "작성자")
         return self.book.transition(r.id, r.rev, "approved", "검수자")
+
+    def test_ancestor_estimates_are_visible_beside_derived_pts(self):
+        original = self.p.import_video(without_pts(self.root / "raw.h264"))
+        child = render(self.p, original, "격자", Recipe(0, 6, fps="30"))
+        d = self.dialog(child, stop=6, i=3)
+        self.assertIn("상위 시각 추정", d.pts.text())
+        self.assertIn("PTS 3", d.pts.text())
+        self.assertTrue(Trace(d.index, d.info, {}, 0, 6).uncertain(3))
 
     def test_observation_inspection_uses_current_track_and_links_back(self):
         d = self.dialog(i=3)
