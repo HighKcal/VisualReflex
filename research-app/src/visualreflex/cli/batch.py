@@ -105,8 +105,8 @@ def parse_jobs(args):
 
 def _plan(ctx, args):
     plan = dict(format=FORMAT, project=ctx.project.id, cwd=str(Path.cwd()), jobs=args._spec)
-    records = inputs.capture(args, ctx.progress)
-    return plan, records, inputs.describe(records)
+    records, info = inputs.capture(args, ctx.progress)
+    return plan, records, info
 
 
 def check(ctx, args):

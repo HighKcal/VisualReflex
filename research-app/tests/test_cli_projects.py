@@ -172,6 +172,33 @@ class AccessTests(CliCase):
 
 
 class SourceTests(CliCase):
+    def test_managed_subfolders_are_reported_without_becoming_candidates(self):
+        folder = self.root / "원본"
+        markers = ["dataset.json", "frames.json", "manifest.json", "studio.sqlite3", "jobs.json", "manifest.json"]
+        for i, marker in enumerate(markers):
+            sub = folder / str(i)
+            sub.mkdir(parents=True)
+            (sub / marker).write_text('{"format":"visualreflex.batch/2"}')
+            (sub / "private.mov").write_text("열지 않음")
+        paths = [folder, folder, "--recursive"]
+        missing = self.cli("video", "inspect", *paths, status=3)["error"]
+        self.assertEqual(missing["code"], "no_videos")
+        excluded = missing["details"]
+        self.assertEqual(excluded["excluded_managed_count"], 6)
+        self.assertEqual(excluded["excluded_managed"], [
+            {"path": str(folder / str(i)), "marker": marker} for i, marker in enumerate(markers[:5])])
+        movie(folder / "source.mov")
+        for verb, option in [("inspect", "--deep"), ("import", "--apply")]:
+            result = self.cli("video", verb, *paths, option, "--max-files", 1)["result"]
+            self.assertEqual(result["total"], 1)
+            self.assertEqual(result["excluded_managed"], excluded["excluded_managed"])
+        self.assertEqual(len(self.p.assets()), 1)
+        (folder / "broken.mov").touch()
+        partial = self.cli("video", "inspect", *paths, status=7)["error"]["details"]
+        self.assertEqual((partial["total"], partial["excluded_managed_count"]), (2, 6))
+        self.assertIn("manifest.json", self.cli("video", "inspect", sub, status=2)["error"]["message"])
+        self.cli("video", "import", sub / "private.mov", "--apply", status=2)
+
     def test_distinct_streams_in_partial_folder_and_retry(self):
         movie(self.root / "a.mov")
         (self.root / "b.mov").write_text("손상")

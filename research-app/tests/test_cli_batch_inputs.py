@@ -30,6 +30,29 @@ class BatchInputsTests(CliCase):
     def check(self, spec):
         return self.cli("batch", "check", spec, "--details")["result"]
 
+    def test_exclusion_report_does_not_pin_skipped_material_or_duplicate_paths(self):
+        folder = self.root / "외부"
+        folder.mkdir()
+        movie(folder / "first.mov")
+        spec = jobs(("read", "video", "inspect", folder.name, "--recursive"),
+                    ("ingest", "video", "import", folder.name, "--recursive"))
+        before = self.check(spec)
+        sub = folder / "보관"
+        sub.mkdir()
+        (sub / "manifest.json").write_text("{}")
+        movie(sub / "next.mov", variant=1)
+        check = self.cli("batch", "check", spec, "--summary")["result"]
+        self.assertEqual(check["excluded_managed_count"], 1)
+        self.assertEqual(check["input_files"], 1)
+        self.assertEqual(check["confirmation"], before["confirmation"])
+        result = self.cli("batch", "run", spec, "--out", self.out, "--confirm",
+                          check["confirmation"], "--apply")["result"]
+        self.assertEqual(result["excluded_managed"], [dict(path=str(sub), marker="manifest.json")])
+        self.assertTrue(self.cli("batch", "verify", self.out)["result"]["same_inputs"])
+        (sub / "manifest.json").rename(sub / "inventory.json")
+        self.assertEqual(self.check(spec)["input_files"], 2)
+        self.assertFalse(self.cli("batch", "verify", self.out)["result"]["same_inputs"])
+
     def test_hash_same_size_replacement_and_original_jobs_file(self):
         data = self.root / "설정.json"
         data.write_text('{"notes":"A"}')

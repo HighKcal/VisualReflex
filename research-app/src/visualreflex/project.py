@@ -145,18 +145,24 @@ def batch_destination(folder):
         _RUN.reset(token)
 
 
-def managed_output(folder: Path, *, active_run=None) -> bool:
-    if any((folder / name).is_file() for name in (CATALOG, "dataset.json", "manifest.json", "frames.json")):
-        return True
+def managed_marker(folder: Path, *, active_run=None) -> str | None:
+    """Name the first marker without opening a project or enumerating its contents."""
+    for name in (CATALOG, "dataset.json", "manifest.json", "frames.json"):
+        if (folder / name).is_file():
+            return name
     ledger = folder / "jobs.json"
     if folder == active_run or not ledger.is_file():
-        return False
+        return None
     # jobs.json can also be a user's list. Only a tagged receipt or an
     # attempt directory indicates a batch output.
     if (folder / "000001").is_dir() or ledger.is_symlink():
-        return True
+        return ledger.name
     with ledger.open("rb") as f:
-        return f.read(128).lstrip().startswith(b'{"format":"visualreflex.batch/')
+        return ledger.name if f.read(128).lstrip().startswith(b'{"format":"visualreflex.batch/') else None
+
+
+def managed_output(folder: Path, *, active_run=None) -> bool:
+    return managed_marker(folder, active_run=active_run) is not None
 
 
 def separate_output(path: Path):

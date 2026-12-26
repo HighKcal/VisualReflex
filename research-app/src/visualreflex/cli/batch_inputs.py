@@ -76,10 +76,10 @@ def _sources(args):
                     yield dict(kind="reference", path=ref["path"])
 
 
-def _members(source, path):
+def _members(source, path, excluded):
     kind = source["kind"]
     if kind == "video":
-        return projects.inputs(Namespace(paths=[path], **source))
+        return projects.inputs(Namespace(paths=[path], **source), excluded)
     if kind == "reference" and path.name == "dataset.json":
         return [path, path.parent / "events.jsonl"]
     if kind in ("frames", "review"):
@@ -109,7 +109,7 @@ def tree_members(root):
             yield folder / name
 
 
-def _scan(source, progress, cache):
+def _scan(source, progress, cache, excluded=None):
     path = Path(source["path"])
     record = dict(source=source, files={})
     try:
@@ -120,7 +120,7 @@ def _scan(source, progress, cache):
         record.update(resolved=str(target), identity=[item.st_dev, item.st_ino])
         if source["kind"] == "research":
             record["directories"] = []
-        for file in _members(source, path):
+        for file in _members(source, path, excluded):
             info = file.lstat()
             if stat.S_ISDIR(info.st_mode) and "directories" in record:
                 record["directories"].append(str(file))
@@ -145,14 +145,14 @@ def _scan(source, progress, cache):
     return record
 
 
-def _collect(sources, progress):
+def _collect(sources, progress, excluded=None):
     seen, files = {}, {}
     records = {}
     for key, items in sources.items():
         for source in items:
             token = digest(source)
             if token not in seen:
-                seen[token] = _scan(source, progress, files)
+                seen[token] = _scan(source, progress, files, excluded)
             records.setdefault(key, []).append(seen[token])
     return records
 
@@ -162,7 +162,10 @@ def capture(args, progress):
     sources = {key: _sources(job["args"]) for key, job in args._jobs.items()}
     if args.jobs != "-" and not args.jobs.lstrip().startswith(("[", "{")):
         sources["$jobs"] = [dict(kind="jobs", path=str(Path(args.jobs).expanduser().absolute()))]
-    records = _collect(sources, progress)
+    # A protected folder can be an earlier run. Report exclusions separately so
+    # they never become input files or change an existing receipt's identity.
+    excluded = {}
+    records = _collect(sources, progress, excluded)
     for key, job in args._jobs.items():
         if job["command"] in ("video inspect", "video import"):
             files = {p for row in records.get(key, []) for p in row["files"]}
@@ -170,15 +173,12 @@ def capture(args, progress):
     if "$jobs" in records and read_json(args.jobs) != args._spec:
         raise Problem("inputs_changed", "지문을 확인하는 동안 작업 목록이 바뀌었습니다.", exit=4)
     guard(records)
-    return records
-
-
-def describe(records):
     files = {name for entries in records.values() for r in entries for name in r["files"]}
     unavailable = [dict(id=key, path=r.get("missing", r["source"]["path"]), error=r["error"])
                    for key, entries in records.items() for r in entries if "error" in r]
-    return dict(inputs_sha256=digest(records), input_files=len(files),
-                unavailable_count=len(unavailable), unavailable=unavailable[:5])
+    info = dict(inputs_sha256=digest(records), input_files=len(files),
+                unavailable_count=len(unavailable), unavailable=unavailable[:5], **projects.exclusion_report(excluded))
+    return records, info
 
 
 def changes(before, after):

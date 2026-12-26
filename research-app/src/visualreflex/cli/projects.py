@@ -8,7 +8,7 @@ from pathlib import Path
 from .. import backup
 from ..labels import LabelBook, identity
 from ..media import Cancelled, check_files, file_hash, file_identity, scan, video_tracks
-from ..project import Conflict, Project, new_folder, title
+from ..project import Conflict, Project, managed_marker, new_folder, title
 from ..releases import versions
 from .common import Problem, classify, managed, page, pagination, resolve_many
 
@@ -49,7 +49,8 @@ def register(add):
                                 ("import", "영상 가져오기 · 원본을 관리 폴더에 복사하고 전 장 색인", "write")):
         p = add("video " + name, summary, ingest, mode=mode,
                 description=summary + ". 일반 폴더는 영상 확장자만, 명시한 파일은 확장자 무관. "
-                "관리 폴더·숨김·링크는 폴더 순회에서 제외. 중복은 기존 정보 유지.",
+                "관리 폴더·숨김·링크는 폴더 순회에서 제외. 제외한 관리 폴더는 excluded_managed에 최대 5개 표시. "
+                "중복은 기존 정보 유지.",
                 example=("video inspect samples --recursive --deep" if mode == "standalone" else
                          "-p DIR video import samples --recursive --session session-1 --apply"))
         p.set_defaults(ingest=name == "import")
@@ -182,8 +183,17 @@ def check_file_count(count, maximum):
                       hint="입력 폴더를 좁히거나 처리할 개수를 확인한 뒤 --max-files를 올리세요.")
 
 
-def inputs(args):
+def exclusion_report(excluded):
+    if not excluded:
+        return {}
+    return dict(excluded_managed_count=len(excluded),
+                excluded_managed=[dict(path=p, marker=excluded[p]) for p in sorted(excluded)[:5]])
+
+
+def inputs(args, excluded=None):
     check_file_count(0, args.max_files)
+    if excluded is None:
+        excluded = {}
     found = {}
 
     def collect(item):
@@ -197,8 +207,10 @@ def inputs(args):
         if path.is_file():
             collect(path)
             continue
-        if not path.is_dir() or managed(path):
+        if not path.is_dir():
             raise ValueError(f"일반 영상 파일 또는 원본 폴더를 선택하세요. {path}")
+        if marker := managed_marker(path):
+            raise ValueError(f"{marker} 파일이 있어 관리 폴더로 보호합니다. 별도 원본 폴더를 선택하세요. {path}")
         pending = [path]
         while pending:
             for item in sorted(pending.pop().iterdir()):
@@ -206,11 +218,16 @@ def inputs(args):
                     continue
                 if item.is_file() and item.suffix.lower() in EXTENSIONS:
                     collect(item)
-                elif args.recursive and item.is_dir() and not managed(item):
-                    pending.append(item)
+                elif args.recursive and item.is_dir():
+                    if marker := managed_marker(item):
+                        excluded[item] = marker
+                    else:
+                        pending.append(item)
     if not found:
         raise Problem("no_videos", "폴더에서 영상 후보를 찾지 못했습니다.",
-                      hint="--recursive 또는 영상 파일 경로를 직접 사용하세요.", exit=3)
+                      hint=("제외된 관리 폴더와 별도 원본 경로를 확인하세요." if excluded else
+                            "--recursive 또는 영상 파일 경로를 직접 사용하세요."),
+                      details=exclusion_report(excluded) or None, exit=3)
     return list(found)
 
 
@@ -235,7 +252,9 @@ def inspect(ctx, args, path):
 
 
 def ingest(ctx, args):
-    paths = inputs(args)
+    excluded = {}
+    paths = inputs(args, excluded)
+    exclusions = exclusion_report(excluded)
     results = []
     if args.ingest:
         known = {row["id"] for row in ctx.project.rows("SELECT id FROM assets")}
@@ -256,15 +275,15 @@ def ingest(ctx, args):
             else:
                 result = dict(status="inspected", **inspect(ctx, args, path))
         except Problem as issue:
-            issue.details = dict(items=results, remaining=len(paths)-len(results))
+            issue.details = dict(items=results, remaining=len(paths)-len(results), **exclusions)
             raise
         except Conflict as error:
             issue = classify(error)
-            issue.details = dict(items=results, remaining=len(paths)-len(results))
+            issue.details = dict(items=results, remaining=len(paths)-len(results), **exclusions)
             raise issue from error
         except Cancelled as error:
             raise Problem("cancelled", "영상 처리를 중단했습니다.", hint="완료 항목을 확인하세요. 같은 파일을 다시 가져와도 중복 등록하지 않습니다.",
-                          details=dict(items=results, remaining=len(paths)-len(results)), exit=130) from error
+                          details=dict(items=results, remaining=len(paths)-len(results), **exclusions), exit=130) from error
         except (OSError, ValueError, RuntimeError) as error:
             issue = classify(error)
             failures.append(issue)
@@ -274,7 +293,7 @@ def ingest(ctx, args):
             if index < len(results):
                 result["duplicate_of"] = index
         results.append(dict(path=path, **result))
-    report = dict(total=len(paths), counts=Counter(row["status"] for row in results), items=results)
+    report = dict(total=len(paths), counts=Counter(row["status"] for row in results), items=results, **exclusions)
     if args.ingest or args.deep:
         report["unique_streams"] = len(first)
     if failures:
