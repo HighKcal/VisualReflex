@@ -29,6 +29,7 @@ from .jobs import error, run_job
 from .guide import context_help
 from .distribution import show_distribution
 from .exposure import ReferenceDialog, watch_references
+from .fitness import show_fitness
 from .theme import button, label, pad, row, fit_window
 
 USER = Qt.ItemDataRole.UserRole
@@ -143,8 +144,11 @@ class SplitPanel(QWidget):
         self.freeze = button("판본 고정", owner.save_version, primary=True, name="freezeDataset")
         self.stats = button("분할 구성표", lambda: show_distribution(owner, preview=self.current),
                             tip="사건·주석·PNG·객체 박스 수와 판정별 분포를 비교합니다.")
+        self.fitness = button("연구 적격성", self.check_fitness, name="previewFitness",
+                              tip="현재 분할 미리보기의 연구 질문별 조건과 보류 사유를 검사합니다.")
         self.cross = button("기존 분할 대조…", self.compare, tip="다른 프로젝트의 .vrref, dataset.json, 사건표 CSV·JSONL과 대조합니다.")
         self.stats.setEnabled(False)
+        self.fitness.setEnabled(False)
         self.summary.setWordWrap(True)
         grid = pad(QGridLayout(), 0, 8)
         for j, (key, box) in enumerate(zip(SPLITS, self.ratios)):
@@ -157,7 +161,7 @@ class SplitPanel(QWidget):
         content = pad(QVBoxLayout(self), 12, 10)
         content.addWidget(row(args, grid_bar, 10, label("시드"), self.seed, None, self.recalc))
         content.addWidget(row(*self.toggles.values(), None, self.reset, spacing=13))
-        actions = row(self.summary, self.cross, self.stats, self.freeze)
+        actions = row(self.summary, self.cross, self.stats, self.fitness, self.freeze)
         actions.layout().setStretch(0, 1)
         content.addWidget(actions)
         content.addWidget(self.counts)
@@ -205,6 +209,7 @@ class SplitPanel(QWidget):
             self.toggles["composites"].setChecked(False)
         self.freeze.setEnabled(False)
         self.stats.setEnabled(False)
+        self.fitness.setEnabled(False)
         self.cross.setEnabled(False)
         self.move.setEnabled(False)
         self.warning.setPlainText("조건을 변경했습니다. ‘조건 적용’을 눌러 분할과 포함 자료를 다시 계산하세요.")
@@ -219,9 +224,15 @@ class SplitPanel(QWidget):
             self.owner.recalculate(assignment=dialog.assignment)
         dialog.deleteLater()
 
+    def check_fitness(self):
+        if self.current:
+            show_fitness(self.owner, preview=self.current, references=self.owner.references,
+                         catalog_stamp=self.owner.preview_catalog_stamp)
+
     def set_plan(self, result):
         self.current = result
         self.stats.setEnabled(True)
+        self.fitness.setEnabled(True)
         self.cross.setEnabled(True)
         self.cross.setText(f"기존 분할 {len(self.owner.references)}건…" if self.owner.references else "기존 분할 대조…")
         inputs = result.inputs
@@ -311,9 +322,11 @@ class VersionPanel(QWidget):
         self.changes = button("판본 간 차이…", self.show_changes, name="compareReleases")
         self.stats = button("분할 구성표", lambda: show_distribution(owner, version=self.key()),
                             tip="이 판본을 고정할 당시의 구성과 판정별 분포를 확인합니다.")
+        self.fitness = button("연구 적격성", lambda: show_fitness(owner, version=self.key()),
+                              name="versionFitness", tip="이 판본의 고정한 근거와 현재 원장 상태를 검사합니다.")
         self.result = _note("", "warning")
         l = pad(QVBoxLayout(self), 14, 11)
-        l.addWidget(row(label("고정 판본", "section"), None, self.stats, self.changes, self.compare))
+        l.addWidget(row(label("고정 판본", "section"), None, self.stats, self.fitness, self.changes, self.compare))
         top = pad(QHBoxLayout(), 0, 12)
         top.addWidget(self.list, 1)
         top.addWidget(self.readout, 3)
@@ -351,7 +364,7 @@ class VersionPanel(QWidget):
     def details(self, *_):
         key = self.key()
         self.result.clear()
-        for b in (self.backup, self.export, self.verify, self.compare, self.stats):
+        for b in (self.backup, self.export, self.verify, self.compare, self.stats, self.fitness):
             b.setEnabled(False)
         if not key:
             self.readout.setPlainText("분할·누수 검사에서 입력을 선택하고 첫 판본을 고정하세요.")
@@ -390,6 +403,7 @@ class VersionPanel(QWidget):
             self.verify.setEnabled(True)
             self.compare.setEnabled(True)
             self.stats.setEnabled(True)
+            self.fitness.setEnabled(True)
             self.readout.setPlainText("\n".join(fields))
             current, issues = review_export(self.project, v)
             history = {r["annotation"]: r["rev"] for r in v["tables"]["revisions"]}
@@ -616,6 +630,7 @@ class DatasetDialog(QDialog):
 
     def recalculate(self, checked=False, *, assignment=None, selected=None):
         try:
+            catalog_stamp = self.project.catalog_stamp()
             preview = plan(self.project, self.splits.policy(), assignment=assignment)
             self.reference_report = None
             watch_references(self.reference_watcher, self.references)
@@ -625,6 +640,7 @@ class DatasetDialog(QDialog):
                     preview.issues.append(r.summary)
             self.manual = assignment is not None
             self.catalog.set_plan(preview)
+            self.preview_catalog_stamp = catalog_stamp
             self.splits.set_plan(preview)
             self.versions.refresh(selected)
             self.duplicates.setEnabled(len(preview.assets) >= 2)
