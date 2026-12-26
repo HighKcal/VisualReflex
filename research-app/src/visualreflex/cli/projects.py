@@ -10,7 +10,7 @@ from ..labels import LabelBook, identity
 from ..media import Cancelled, check_files, file_hash, file_identity, scan, video_tracks
 from ..project import Conflict, Project, managed_marker, new_folder, title
 from ..releases import versions
-from .common import Problem, classify, managed, page, pagination, resolve_many
+from .common import Problem, classify, page, pagination, resolve_many
 
 EXTENSIONS = {".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v", ".mts", ".m2ts", ".ogv",
               ".mpg", ".mpeg", ".ts", ".3gp", ".mxf", ".wmv", ".flv", ".nut"}
@@ -50,7 +50,7 @@ def register(add):
         p = add("video " + name, summary, ingest, mode=mode,
                 description=summary + ". 일반 폴더는 영상 확장자만, 명시한 파일은 확장자 무관. "
                 "관리 폴더·숨김·링크는 폴더 순회에서 제외. 제외한 관리 폴더는 excluded_managed에 최대 5개 표시. "
-                "중복은 기존 정보 유지.",
+                "관리 폴더 안의 지정 파일은 조사해도 반입이 차단됩니다(import_blocked). 중복은 기존 정보 유지.",
                 example=("video inspect samples --recursive --deep" if mode == "standalone" else
                          "-p DIR video import samples --recursive --session session-1 --apply"))
         p.set_defaults(ingest=name == "import")
@@ -187,25 +187,32 @@ def exclusion_report(excluded):
     if not excluded:
         return {}
     return dict(excluded_managed_count=len(excluded),
+                exclusion_note="관리 폴더를 입력에서 제외했습니다. 누락된 원본 경로가 있는지 확인하세요.",
                 excluded_managed=[dict(path=p, marker=excluded[p]) for p in sorted(excluded)[:5]])
 
 
 def inputs(args, excluded=None):
+    """Map each candidate to its import restriction, preserving first encounter order."""
     check_file_count(0, args.max_files)
     if excluded is None:
         excluded = {}
     found = {}
 
-    def collect(item):
-        found[item.resolve(strict=True)] = None
+    def collect(item, blocked):
+        found[item.resolve(strict=True)] = blocked
         check_file_count(len(found), args.max_files)
 
     for value in args.paths:
         path = Path(value).expanduser().resolve(strict=True)
-        if args.ingest and any(managed(parent) for parent in path.parents):
-            raise ValueError(f"관리 자료 안의 영상은 그 프로젝트에서 여세요. {path}")
+        blocked = None
+        for parent in path.parents:
+            if marker := managed_marker(parent):
+                if args.ingest:
+                    raise ValueError(f"관리 자료 안의 영상은 그 프로젝트에서 여세요. {path} · {parent / marker}")
+                blocked = dict(path=parent, marker=marker)
+                break
         if path.is_file():
-            collect(path)
+            collect(path, blocked)
             continue
         if not path.is_dir():
             raise ValueError(f"일반 영상 파일 또는 원본 폴더를 선택하세요. {path}")
@@ -217,7 +224,7 @@ def inputs(args, excluded=None):
                 if item.name.startswith(".") or item.is_symlink():
                     continue
                 if item.is_file() and item.suffix.lower() in EXTENSIONS:
-                    collect(item)
+                    collect(item, blocked)
                 elif args.recursive and item.is_dir():
                     if marker := managed_marker(item):
                         excluded[item] = marker
@@ -228,7 +235,7 @@ def inputs(args, excluded=None):
                       hint=("제외된 관리 폴더와 별도 원본 경로를 확인하세요." if excluded else
                             "--recursive 또는 영상 파일 경로를 직접 사용하세요."),
                       details=exclusion_report(excluded) or None, exit=3)
-    return list(found)
+    return found
 
 
 def timeline(index):
@@ -261,7 +268,7 @@ def ingest(ctx, args):
         fields = {k: vars(args)[k] for k in (*FIELDS, "tags") if vars(args)[k] is not None}
     failures = []
     first = {}
-    for path in paths:
+    for path, blocked in paths.items():
         try:
             ctx.progress("영상 수집" if args.ingest else "영상 조사", len(results) + 1, len(paths))
             if args.ingest:
@@ -288,6 +295,8 @@ def ingest(ctx, args):
             issue = classify(error)
             failures.append(issue)
             result = dict(status="failed", error=issue.error())
+        if blocked:
+            result["import_blocked"] = blocked
         if "sha256" in result:
             index = first.setdefault((result["sha256"], result["stream"]), len(results))
             if index < len(results):

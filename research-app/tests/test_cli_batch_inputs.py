@@ -43,6 +43,7 @@ class BatchInputsTests(CliCase):
         movie(sub / "next.mov", variant=1)
         check = self.cli("batch", "check", spec, "--summary")["result"]
         self.assertEqual(check["excluded_managed_count"], 1)
+        self.assertIn("제외", check["exclusion_note"])
         self.assertEqual(check["input_files"], 1)
         self.assertEqual(check["confirmation"], before["confirmation"])
         result = self.cli("batch", "run", spec, "--out", self.out, "--confirm",

@@ -172,6 +172,25 @@ class AccessTests(CliCase):
 
 
 class SourceTests(CliCase):
+    def test_explicit_inspection_identifies_protected_ancestors_without_importing(self):
+        source = self.root / "source"
+        camera = source / "cam"
+        camera.mkdir(parents=True)
+        (source / "manifest.json").write_text("{}")
+        path = camera / "clip.mov"
+        movie(path)
+        control = self.root / "other.mov"
+        movie(control, variant=1)
+        for candidate in (path, camera):
+            result = self.cli("video", "inspect", candidate, control)["result"]
+            blocked, normal = result["items"]
+            self.assertEqual(blocked["status"], "inspected")
+            self.assertEqual(blocked["import_blocked"], dict(path=str(source), marker="manifest.json"))
+            self.assertNotIn("import_blocked", normal)
+            self.assertNotIn("excluded_managed_count", result)
+            self.cli("video", "import", control, candidate, "--apply", status=2)
+            self.assertEqual(self.p.assets(), [])
+
     def test_managed_subfolders_are_reported_without_becoming_candidates(self):
         folder = self.root / "원본"
         markers = ["dataset.json", "frames.json", "manifest.json", "studio.sqlite3", "jobs.json", "manifest.json"]
