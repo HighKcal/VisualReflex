@@ -1,0 +1,297 @@
+"""External evidence, partial work and uncertain interruption of actual CLI commands."""
+from contextlib import chdir
+import json
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+from unittest.mock import patch
+
+from cli_support import CliCase
+from support import movie
+from test_cli_batch import jobs
+from visualreflex.cli import batch, batch_inputs
+from visualreflex.cli.common import Context, Problem
+from visualreflex.cli.main import catalogue, invoke
+from visualreflex.dataset import digest, plan
+from visualreflex.exchange import export_research
+from visualreflex.media import file_hash
+from visualreflex.releases import freeze
+
+
+class BatchInputsTests(CliCase):
+    def setUp(self):
+        super().setUp()
+        self.a = self.original(0)
+        self.out = self.root / "실행 기록"
+
+    def check(self, spec):
+        return self.cli("batch", "check", spec, "--details")["result"]
+
+    def test_hash_same_size_replacement_and_original_jobs_file(self):
+        data = self.root / "설정.json"
+        data.write_text('{"notes":"A"}')
+        spec = self.root / "jobs.json"
+        spec.write_text(jobs(("draft", "label", "draft", self.a, "--data=설정.json",
+                              "--start", "0", "--stop", "3", "--subject", "공", "--event", "e", "--target", "t")))
+        before = self.check(spec)
+        self.assertEqual(before["input_files"], 2)
+        entry = before["inputs"]["draft"][0]["files"][str(data)]
+        self.assertEqual(entry["sha256"], file_hash(data))
+        args = ("batch", "run", spec, "--out", self.out, "--apply", "--confirm")
+        info = data.stat()
+        data.write_text('{"notes":"B"}')
+        os.utime(data, ns=(info.st_atime_ns, info.st_mtime_ns))
+        error = self.cli(*args, before["confirmation"], status=4)["error"]
+        self.assertEqual(error["code"], "confirmation_required")
+        after = self.check(spec)
+        self.assertNotEqual(after["inputs_sha256"], before["inputs_sha256"])
+        copy = self.root / "다른 파일"
+        copy.write_bytes(data.read_bytes())
+        copy.replace(data)
+        self.cli(*args, after["confirmation"], status=4)
+        current = self.check(spec)
+        spec.write_text(spec.read_text() + "\n")
+        self.cli(*args, current["confirmation"], status=4)
+        self.assertFalse(self.out.exists())
+        self.assertFalse(self.book.latest())
+
+    def test_recursive_candidates_deleted_added_or_changed_after_success(self):
+        folder = self.root / "대상"
+        nested = folder / "한 단계"
+        nested.mkdir(parents=True)
+        video = nested / "입력.mov"
+        movie(video)
+        spec = jobs(("read", "video", "inspect", str(folder), "--recursive"))
+        before = self.check(spec)
+        run = ("batch", "run", spec, "--out", self.out)
+        (nested / ".hidden.mov").write_bytes(b"ignored")
+        (folder / "unrelated.json").write_bytes(b"ignored")
+        (folder / "링크.mov").symlink_to(video)
+        self.cli(*run, "--confirm", before["confirmation"])
+        check = ("batch", "verify", self.out)
+        self.assertTrue(self.cli(*check)["result"]["same_inputs"])
+        extra = nested / "새 영상.mkv"
+        extra.write_bytes(b"new")
+        report = self.cli(*check)["result"]
+        self.assertTrue(report["valid"] and report["complete"])
+        self.assertFalse(report["same_inputs"])
+        self.assertFalse(report["resumable"])
+        self.assertEqual(report["changed_inputs"], ["read"])
+        self.assertEqual(report["input_differences"]["added"], dict(count=1, examples=[str(extra)]))
+        self.cli(*run, "--resume", "--confirm", self.check(spec)["confirmation"], status=4)
+        extra.unlink()
+        self.assertTrue(self.cli(*check)["result"]["same_inputs"])
+        video.unlink()
+        self.assertEqual(self.cli(*check)["result"]["input_differences"]["missing"]["examples"], [str(video)])
+        error = self.cli(*run, "--resume", status=4)["error"]
+        self.assertEqual(error["code"], "inputs_changed")
+        self.assertFalse((self.out / "000002").exists())
+
+    def test_forwarded_manifest_rechecked_but_replaced_job_list_cannot_reuse_a_complete_run(self):
+        spec = self.root / "tasks.json"
+        request = jobs(("before", "project", "verify", "--out", "검사.json"),
+                       ("proof", "project", "verify", "--against", "@before.manifest"),
+                       ("again", "project", "verify", "--against", "@proof.manifest"))
+        spec.write_text(request)
+        run = ("batch", "run", spec, "--out", self.out)
+        result = self.cli(*run)["result"]
+        self.assertEqual(result["succeeded"], 3)
+        spec.write_text(request)
+        error = self.cli(*run, "--confirm", self.check(spec)["confirmation"], "--resume", status=4)["error"]
+        self.assertEqual(error["details"]["blocked"], ["$jobs"])
+        verification = self.cli("batch", "verify", self.out, "--sha256", result["latest_sha256"])["result"]
+        self.assertFalse(verification["same_inputs"])
+        self.assertEqual(verification["inputs_sha256"], result["inputs_sha256"])
+
+    def test_asset_id_cannot_open_an_arbitrary_local_file(self):
+        (self.root / self.a).write_text('{"notes":"외부 파일"}')
+        spec = jobs(("item", "video", "info", self.a),
+                    ("draft", "label", "draft", self.a, "--data", "@item.id"))
+        result = self.cli("batch", "run", spec, "--out", self.out, "--apply",
+                          "--confirm", self.check(spec)["confirmation"], status=7)["error"]["details"]
+        self.assertEqual(result["steps"][-1]["error"], "unverified_path")
+        self.assertFalse(self.book.latest())
+
+    def test_nested_plan_pins_descriptor_and_events_even_when_plan_is_inline(self):
+        self.approved(self.a, "첫 사건")
+        version = freeze(self.p, "첫 판본", plan(self.p))
+        folder = self.root / "연구용"
+        export_research(self.p, version, folder)
+        doc, events = folder / "dataset.json", folder / "events.jsonl"
+        saved = self.root / "계획.json"
+        self.cli("dataset", "plan", "--reference", doc, "--out", saved)
+        spec = jobs(("source", "dataset", "plan", "--reference", str(doc)),
+                    ("check", "dataset", "check", saved.read_text()),
+                    ("load", "dataset", "plan", "--from-plan", str(saved)),
+                    ("freeze", "dataset", "freeze", str(saved), "--name", "두 번째"))
+        before = self.check(spec)
+        self.assertEqual(before["input_files"], 3)
+        for key, entries in before["inputs"].items():
+            self.assertEqual(set(entries[-1]["files"]), {str(doc), str(events)}, key)
+        events.write_bytes(events.read_bytes() + b"\n")
+        self.cli("batch", "run", spec, "--out", self.out, "--confirm", before["confirmation"], "--apply", status=4)
+        self.assertFalse(self.out.exists())
+
+    def test_configuration_files_and_selected_directory_members(self):
+        for name in ("events.txt", "motion.json", "queue.json", "clock.csv", "pairs.json", "coco.json",
+                     "frames/frames.json", "frames/frame-1.png", "frames/skip.txt", "sheet/manifest.json",
+                     "sheet/0.png", "release/dataset.json", "release/train/1.png"):
+            path = self.root / name
+            path.parent.mkdir(exist_ok=True, parents=True)
+            path.write_bytes(b"example")
+        spec = jobs(("motion", "edit", "plan", self.a, "--motion", "motion.json"),
+                    ("render", "edit", "render", self.a, "--queue=queue.json"),
+                    ("clock", "clock", "import", self.a, "clock.csv"),
+                    ("sync", "sync", "set", self.a, "other", "--pairs", "pairs.json"),
+                    ("literal", "sync", "set", self.a, "other", "--pairs", "[[0,1]]"),
+                    ("queue", "review", "queue", "--events", "events.txt", "--out", "queue"),
+                    ("frames", "frame", "verify", self.a, "frames/frames.json"),
+                    ("labels", "label", "import", "coco.json", "--frames", "frames", "--video", self.a),
+                    ("verify", "review", "verify", "sheet/manifest.json"),
+                    ("release", "release", "verify", "version", "release"))
+        result = self.check(spec)
+        self.assertEqual(result["input_files"], 12)
+        self.assertNotIn("literal", result["inputs"])
+        self.assertEqual({key: sum(len(row["files"]) for row in rows) for key, rows in result["inputs"].items()},
+                         dict(motion=1, render=1, clock=1, sync=1, queue=1, frames=2, labels=3, verify=2, release=2))
+
+    def test_recheck_required_for_failed_existing_file_and_changed_read_confirm(self):
+        broken = self.root / "영상.mov"
+        broken.write_bytes(b"bad")
+        spec = jobs(("read", "video", "inspect", str(broken)), ("ok", "project", "status"))
+        run = ("batch", "run", spec, "--out", self.out, "--keep-going")
+        initial = self.check(spec)
+        self.cli(*run, status=7)
+        movie(broken)
+        self.cli(*run, "--resume", "--confirm", initial["confirmation"], status=4)
+        self.cli(*run, "--resume", status=4)
+        fresh = self.check(spec)
+        result = self.cli(*run, "--resume", "--confirm", fresh["confirmation"])["result"]
+        self.assertEqual([r["id"] for r in result["steps"]], ["read"])
+        self.assertEqual(result["changed_inputs"], ["read"])
+
+    def test_commit_checkpoint_rolls_back_changed_source_and_stops_writes(self):
+        source = self.root / "원본"
+        source.mkdir()
+        movie(source / "첫.mov", variant=1)
+        spec = jobs(("read", "video", "import", str(source)), ("after", "project", "rename", "바뀌면 안 됨"))
+        token = self.check(spec)["confirmation"]
+        args = catalogue().parse_args(["batch", "run", spec, "--confirm", token, "--apply", "--out", str(self.out)])
+        ctx = Context(self.p.root)
+
+        def change(phase, count, total):
+            if phase == "등록 확인":
+                (source / "추가.mov").write_bytes(b"added")
+
+        ctx.progress = change
+        with chdir(self.root), self.assertRaises(Problem) as error:
+            invoke(ctx, args, {})
+        details = error.exception.details
+        self.assertEqual(details["steps"][0]["error"], "inputs_changed")
+        self.assertFalse(details["resumable"])
+        self.assertEqual(len(self.p.assets()), 1)
+        self.assertEqual(len(list((self.p.root / "media").iterdir())), 1)
+        self.assertFalse(self.cli("batch", "verify", self.out)["result"]["same_inputs"])
+
+    def test_change_while_saving_last_output_is_not_reported_as_success(self):
+        spec = jobs(("inspect", "video", "inspect", "0.mov"))
+        args = catalogue().parse_args(["batch", "run", spec, "--out", str(self.out)])
+        original = batch._tree
+
+        def change(*args):
+            stamp = original(*args)
+            (self.root / "0.mov").unlink()
+            return stamp
+
+        with chdir(self.root), patch.object(batch, "_tree", change), self.assertRaises(Problem) as error:
+            invoke(Context(self.p.root), args, {})
+        self.assertEqual(error.exception.code, "inputs_changed")
+        self.assertFalse(error.exception.details["resumable"])
+        verification = self.cli("batch", "verify", self.out)["result"]
+        self.assertTrue(verification["valid"] and verification["complete"])
+        self.assertFalse(verification["same_inputs"] or verification["resumable"])
+
+    def test_partial_import_does_not_allow_replacing_an_already_used_collection(self):
+        source = self.root / "가져오기"
+        source.mkdir()
+        movie(source / "a.mov", variant=1)
+        broken = source / "b.mov"
+        broken.write_bytes(b"bad")
+        spec = jobs(("many", "video", "import", str(source)))
+        run = ("batch", "run", spec, "--out", self.out, "--apply", "--confirm")
+        old = self.cli(*run, self.check(spec)["confirmation"], status=7)["error"]["details"]
+        failure = json.loads(Path(old["steps"][0]["response"]).read_text())
+        self.assertEqual(failure["error"]["details"]["counts"], {"created": 1, "failed": 1})
+        movie(broken, variant=2)
+        issue = self.cli(*run, self.check(spec)["confirmation"], "--resume", status=4)["error"]
+        self.assertEqual(issue["details"]["blocked"], ["many"])
+        self.assertEqual(len(self.p.assets()), 2)
+
+    def test_same_path_sha256_once_per_capture_and_unreviewed_commands_denied(self):
+        root = catalogue()
+        spec = jobs(*[(f"i{i}", "video", "inspect", "0.mov") for i in range(256)])
+        args = root.parse_args(["batch", "check", spec, "--summary"])
+        with chdir(self.root), patch.object(batch_inputs, "file_hash", wraps=file_hash) as calls:
+            result = invoke(Context(self.p.root), args, {})
+        self.assertEqual((result["input_files"], calls.call_count), (1, 1))
+        for group, action in (("project", "backup"), ("study", "run"), ("stream", "start"), ("label", "approve")):
+            root.commands.setdefault(group, root.commands["project"]).commands[action] = root.commands["video"].commands["list"]
+            args = root.parse_args(["batch", "run", jobs(("x", group, action)), "--out", str(self.out)])
+            with self.assertRaises(ValueError):
+                batch.parse_jobs(args)
+
+    def test_legacy_receipt_remains_verifiable_but_cannot_be_reused(self):
+        spec = jobs(("read", "project", "status"))
+        result = self.cli("batch", "run", spec, "--out", self.out)["result"]
+        path = self.out / "jobs.json"
+        saved = json.loads(path.read_text())
+        saved["format"] = batch.LEGACY
+        path.write_text(json.dumps(saved))
+        path = Path(result["report"])
+        report = json.loads(path.read_text())
+        for field in ("inputs", "inputs_sha256", "changed_inputs", "sha256"):
+            del report[field]
+        report.update(format=batch.LEGACY, jobs_sha256=digest(saved))
+        report["sha256"] = digest(report)
+        path.write_text(json.dumps(report))
+        legacy = self.cli("batch", "verify", self.out, "--sha256", report["sha256"])["result"]
+        self.assertTrue(legacy["valid"])
+        self.assertIsNone(legacy["same_inputs"])
+        self.assertFalse(legacy["resumable"])
+        self.cli("batch", "run", spec, "--out", self.out, "--resume", status=5)
+        saved["format"] = "visualreflex.batch/999"
+        (self.out / "jobs.json").write_text(json.dumps(saved))
+        self.assertIn("999", self.cli("batch", "verify", self.out, status=5)["error"]["message"])
+
+    def test_sigkill_after_actual_import_commit_before_response_blocks_blind_replay(self):
+        movie(self.root / "1.mov", variant=1)
+        spec = jobs(("import", "video", "import", "1.mov"), ("next", "project", "rename", "실행 금지"))
+        run = ["batch", "run", spec, "--out", str(self.out), "--apply", "--confirm"]
+        # A separate process stops exactly between publication and writing its first receipt.
+        script = """
+import os, signal, sys
+from visualreflex.cli import batch
+from visualreflex.cli.main import main
+save = batch._save
+def interrupt(path, body):
+    if path.name == 'response.json' and body['ok']:
+        os.kill(os.getpid(), signal.SIGKILL)
+    return save(path, body)
+batch._save = interrupt
+sys.exit(main())
+"""
+        env = {**os.environ, "PYTHONPATH": str(Path(batch.__file__).resolve().parents[2])}
+        child = subprocess.run([sys.executable, "-B", "-c", script, "--json", "-p", self.p.root,
+                                *run, self.check(spec)["confirmation"]], env=env, cwd=self.root,
+                               text=True, capture_output=True, timeout=30)
+        self.assertEqual(child.returncode, -signal.SIGKILL, child.stderr)
+        self.assertEqual(len(self.p.assets()), 2)
+        self.assertFalse((self.out / "000001/import/response.json").exists())
+        issue = self.cli(*run, self.check(spec)["confirmation"], "--resume", status=5)["error"]
+        self.assertEqual(issue["code"], "invalid_run")
+        self.assertEqual(issue["details"], dict(resumable=False, unverified_steps=["import"], missing_responses=["import"]))
+        self.assertEqual(len(self.p.assets()), 2)
+        self.assertFalse((self.out / "000002").exists())
+        self.cli("project", "verify")

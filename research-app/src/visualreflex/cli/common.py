@@ -17,7 +17,7 @@ import zlib
 
 from ..audit import verify_lineage
 from ..media import Cancelled
-from ..project import CATALOG, Conflict, IntegrityError, Project, ProjectBusy
+from ..project import Conflict, IntegrityError, Project, ProjectBusy, managed_output
 from ..releases import parse_json, versions
 
 
@@ -207,7 +207,7 @@ def resolve_many(rows, refs, what, lookup):
 
 def managed(folder, *, active_run=None):
     """Share output protection and recursive discovery exclusions."""
-    if any((folder / name).is_file() for name in (CATALOG, "dataset.json", "manifest.json", "frames.json")):
+    if managed_output(folder):
         return True
     ledger = folder / "jobs.json"
     if folder == active_run or not ledger.is_file():
@@ -252,6 +252,7 @@ class Context:
         self._last = 0
         self.cancelled = False
         self.expected_state = None
+        self.check_inputs = None
 
     def checkpoint(self):
         if self.cancelled:
@@ -260,6 +261,8 @@ class Context:
     def write_checkpoint(self, conn=None):
         """Check each transaction under BEGIN IMMEDIATE and honour cancellation before COMMIT."""
         self.checkpoint()
+        if conn is None and self.check_inputs:
+            self.check_inputs()
         if conn is not None:
             if state(self.project) != self.expected_state:
                 raise Conflict("작업 중 프로젝트 상태가 변경되었습니다.")

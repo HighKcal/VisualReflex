@@ -101,7 +101,11 @@ class BatchTests(CliCase):
         self.assertTrue(self.cli("batch", "verify", out)["result"]["valid"])
         movie(source / "new.mov", variant=2)
         self.assertEqual(self.cli("video", "inspect", source, "--recursive")["result"]["total"], 1)
-        self.cli("batch", "run", request, "--out", out, "--apply", "--confirm", token, "--resume")
+        resume = ("batch", "run", request, "--out", out, "--apply", "--resume", "--confirm")
+        self.assertEqual(self.cli(*resume, token, status=4)["error"]["code"], "confirmation_required")
+        self.assertFalse((out / "000002").exists())
+        fresh = self.cli("batch", "check", request)["result"]["confirmation"]
+        self.assertEqual(self.cli(*resume, fresh)["result"]["changed_inputs"], ["reg"])
         self.assertTrue(self.cli("batch", "verify", out)["result"]["complete"])
         self.assertEqual(self.p.asset(self.a)["rights"], "pending")
         self.assertEqual([item["rights"] for item in self.p.assets()], ["allowed"])
@@ -115,6 +119,7 @@ class BatchTests(CliCase):
         short = self.cli("batch", "check", spec, "--summary")["result"]
         self.assertEqual(short["commands"], {"video inspect": 6, "video list": 250})
         self.assertEqual(short["count"], 256)
+        self.assertEqual((short["unavailable_count"], len(short["unavailable"])), (6, 5))
         self.assertNotIn("items", short)
         self.cli("batch", "check", spec, "--details", "--summary", status=2)
         self.cli("batch", "check", jobs(*rows, ("extra", "video", "list")), status=2)
@@ -129,9 +134,10 @@ class BatchTests(CliCase):
         movie(missing)
         new = self.cli(*argv, "--resume")["result"]
         self.assertEqual((new["succeeded"], new["reused_count"], new["pending_count"]), (256, 250, 0))
+        self.assertEqual((new["input_changes"], len(new["changed_inputs"])), (6, 5))
         self.assertEqual(self.cli(*check, old["latest_sha256"], status=5)["error"]["code"], "run_changed")
         report = self.cli(*check, new["latest_sha256"])["result"]
-        self.assertTrue(report["pinned"] and report["complete"])
+        self.assertTrue(report["pinned"] and report["complete"] and report["same_inputs"])
         self.assertEqual(report["succeeded_count"], 256)
         self.assertEqual(self.cli(*argv, "--resume")["result"]["reused_count"], 256)
 
