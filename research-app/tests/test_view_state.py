@@ -7,6 +7,8 @@ from cli_support import CliCase
 from test_cli_batch import jobs
 from test_studio import StudioCase
 from visualreflex.cli.common import state
+from visualreflex.labels import Label, LabelBook
+from visualreflex.media import Cancelled
 
 
 class ViewStateTests(StudioCase, CliCase):
@@ -94,6 +96,31 @@ class ViewStateTests(StudioCase, CliCase):
         self.assertEqual(run("--resume", status=4)["error"]["code"], "state_changed")
         self.assertEqual(len(self.p.marks(asset)), 1)
         self.assertEqual(len(self.p.assets()), 1)
+
+    def test_cancelled_review_after_revision_insert_keeps_prior_wal_resumable(self):
+        asset = self.p.import_video(self.clip(count=8))
+        book = LabelBook(self.p)
+        draft = book.save(asset, Label("E", "공", "표적", 1, 7, basis="미상"), "작성")
+        item = book.transition(draft.id, draft.rev, "submitted", "작성")
+        self.w.home()
+        with closing(sqlite3.connect(self.p.db_path)) as db:
+            self.assertEqual(db.execute("PRAGMA journal_mode=WAL").fetchone()[0], "wal")
+        run, missing, out, sha = self.partial_batch(asset, 1)
+        before = state(self.p)
+
+        def cancel(phase, count, total):
+            if phase == "검수 근거 확인":
+                raise Cancelled()
+
+        with self.assertRaises(Cancelled):
+            book.transition(item.id, item.rev, "approved", "검수", progress=cancel)
+        self.assertEqual(book.get(item.id), item)
+        self.assertEqual(state(self.p), before)
+        self.assertTrue(self.cli("batch", "verify", out, "--sha256", sha)["result"]["resumable"])
+        self.clip(variant=1, count=7).rename(missing)
+        self.assertTrue(run("--resume")["result"]["complete"])
+        self.assertEqual(len(self.p.marks(asset)), 1)
+        self.assertEqual(len(self.p.assets()), 2)
 
     def test_reading_committed_wal_preserves_resume_and_real_write_still_invalidates(self):
         asset = self.p.import_video(self.clip(count=6))

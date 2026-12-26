@@ -369,6 +369,7 @@ class Project:
         mode = "ro" if self.read_only else "rw"
         conn = sqlite3.connect(self.db_path.as_uri() + "?mode=" + mode, timeout=10, uri=True)
         conn.row_factory = sqlite3.Row
+        committed_changes = False
         try:
             conn.execute("PRAGMA foreign_keys=ON")
             conn.execute("PRAGMA trusted_schema=OFF")
@@ -388,14 +389,17 @@ class Project:
                 if on_abort and (not committing or isinstance(exc, sqlite3.Error)):
                     on_abort()
                 raise
+            # total_changes includes rolled-back INSERTs. Only inspect it
+            # once the transaction context has actually committed.
+            committed_changes = bool(conn.total_changes)
             if write and self._after_commit:
                 # Publication has succeeded. This observer must never signal rollback.
                 self._after_commit(conn)
         finally:
             try:
-                # The last read or unchanged save in Studio must not checkpoint
+                # A read, unchanged save or rollback in Studio must not checkpoint
                 # an earlier CLI write and invalidate its DB + WAL token.
-                if not self.read_only and not conn.total_changes and hasattr(sqlite3, "SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE"):
+                if not self.read_only and not committed_changes and hasattr(sqlite3, "SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE"):
                     conn.setconfig(sqlite3.SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, True)
             finally:
                 conn.close()
