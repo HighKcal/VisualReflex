@@ -12,7 +12,7 @@ description: VisualReflex 연구 데이터셋 구성·편향과 적격성, 중�
 - `project status`, `release list`로 현재 작업과 기존 판본을 확인한다. “지난 판본과 현재”가 **미고정 작업**이면 `release show OLD`의 changes·issues와 `dataset plan --from-version OLD --out NEW.json`을 대조한다. 비교만 요청받고 새 판본을 만들지 않는다. 두 고정 판본은 `release compare OLD NEW`를 쓴다.
 - `dataset distribution --version ID`와 `dataset distribution --plan NEW.json`에서 사건·출처 묶음, 입력 영상, 라벨, 고유 장수의 분모를 구분한다. 분할별 실사·모의·파생 비중과 한 종류에 쏠린 판정, 빈 분할, 표본 부족과 제외 사유를 제시한다. 미작업과 판단 불가는 비위험 음성 예가 아니다.
 - 기존 조건을 재사용할 수 없으면 과제와 사용권을 먼저 확인한다. `observation`과 접촉·위험 확정 과제의 모집단은 다르다. 로컬 연구 전용을 포함할 근거가 있을 때만 `--local`을 쓴다. 보류를 통과시키려고 권리·세션·과제·승인을 변경하지 않는다.
-- `dataset fitness --version ID --summary` 또는 `dataset fitness --plan NEW.json --out REPORT.json`으로 원장상 출력 가능 여부와 [과제별 조건](../../../research-app/docs/FITNESS.md)을 구분한다. `blocked_by`의 코드를 `findings`와 대조한다. 지정한 `--require early` 등이 미달이면 종료 5의 `error.details`를 확인한다. 임의 하한을 정하지 않는다. `study history --kind use`에서 실제 학습·평가 사용 기록까지 확인한다.
+- `dataset fitness --version ID --summary` 또는 `dataset fitness --plan NEW.json --out REPORT.json`으로 원장상 출력 가능 여부와 [과제별 조건](../../../research-app/docs/FITNESS.md)을 구분한다. `blocked_by`의 코드를 `findings`와 대조한다. 지정한 `--require early` 등이 미달이면 종료 5의 `error.details`를 확인한다. 별도 계측을 필수로 하는 연구는 `--measurement-only`를 적용하고 근거 파일도 검증한다. 임의 하한을 정하지 않는다. `study history --kind use`에서 실제 학습·평가 사용 기록까지 확인한다.
 
 ## 누수와 반출 전 점검
 

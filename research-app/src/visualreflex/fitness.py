@@ -282,6 +282,12 @@ def _scan(db, selection, view, current, included, inputs, assignment, checks, cr
         truth = view.truth(key, included)
         for window in truth["windows"]:
             row["ordinary"][window["status"]] += 1
+            if criteria["measurement_only"] and window["decision"] and window["evidence"]["kind"] != "measurement":
+                checks.note("ordinary_measurement", "일반 판독의 근거가 별도 계측 자료가 아닙니다.", window["id"],
+                            blocks=("false_alarm",))
+            if window["id"] in view.ordinary_alerts(key):
+                checks.note("ordinary_event", "일반 판독에 접촉·위험·근접 신호가 있습니다. 사건 누락을 확인하세요.",
+                            window["id"], blocks=SEQUENCE)
             record = _window(window, clock, checks, invalid)
             details["windows"].append(record)
             if record["confirmed"]:
@@ -316,6 +322,11 @@ def _scan(db, selection, view, current, included, inputs, assignment, checks, cr
             answer = report["decision"]
             event = identity(item["event"])
             row["evidence"][report["evidence"]["kind"]] += 1
+            if criteria["measurement_only"] and report["evidence"]["kind"] != "measurement":
+                checks.note("event_measurement", "사건 판독의 근거가 별도 계측 자료가 아닙니다.", label, blocks=EVENT)
+            if report["evidence"]["kind"] == "video":
+                checks.note("video_only", "단일 시점의 독립 판독입니다. 가림과 미계측 범위, 규약에 따른 판단 가능성을 확인하세요.",
+                            label)
             row["passage"][answer["passage"]] += 1
             for field, tasks in (("risk", ("risk", "early")), ("outcome", ("contact",))):
                 if answer[field] == "unknown":
@@ -384,12 +395,13 @@ def _by_split(stats, profiles, criteria, checks, related):
 
 
 def fitness(project, selection, *, min_groups=None, min_events=None, min_before_ms=None, min_after_ms=None,
-            distinct_backgrounds=False, cross_check=None, progress=quiet):
+            distinct_backgrounds=False, measurement_only=False, cross_check=None, progress=quiet):
     """Evaluate the supplied selection and current restrictions, without decoding media."""
     criteria = dict(min_groups=min_groups, min_events=min_events, min_before_ms=min_before_ms, min_after_ms=min_after_ms)
     if any(v is not None and (type(v) is not int or v < 0) for v in criteria.values()):
         raise ValueError("분할별 하한과 문맥 시간은 0 이상 정수로 지정하세요.")
     criteria["distinct_backgrounds"] = distinct_backgrounds
+    criteria["measurement_only"] = measurement_only
     before = project.catalog_stamp()
     checks = _Checks()
     frozen = not isinstance(selection, Plan)
@@ -443,6 +455,14 @@ def fitness(project, selection, *, min_groups=None, min_events=None, min_before_
         if unresolved:
             checks.note("excluded_on_inputs", "선택한 입력에 제외된 주석이 있습니다. 사건 누락과 검수 상태를 확인하세요.",
                         dict(unresolved), blocks=SEQUENCE)
+        if stats.policy.task == "stream":
+            for asset in sorted(inputs):
+                gaps = set(view.child_only(asset, included))
+                if frozen:
+                    gaps.update(live.child_only(asset, included))
+                for label in sorted(gaps):
+                    checks.note("child_only", "비합성 편집본의 사건을 원본 승인 구간에서 확인할 수 없습니다.",
+                                dict(asset=asset, label=label), blocks=SEQUENCE)
         if frozen:
             for k in sorted(live.latest):
                 r = live.latest[k]

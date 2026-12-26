@@ -92,6 +92,130 @@ class FitnessTests(Workspace):
         with self.assertRaisesRegex(ValueError, "공통 촬영 시계"):
             study.prepare_case(self.p, third, "QA", PROTOCOL, PROOF, start=10, stop=12)
 
+    def test_disjoint_measured_intervals_override_display_pairing_only_on_a_shared_clock(self):
+        a = self.source(1, recording="common")
+        b = self.source(2, recording="common", camera="B")
+        self.p.update(b, role="reference")
+        self.p.align(a, b, [[0, 0], [11, 11]])
+        proof = dict(PROOF, kind="multiview", reference=b, sha256=None)
+        table = measured(self.p, b)
+        for row in table["rows"]:
+            row[3] += MS * 3
+            row[4] += MS * 3
+
+        def save_clock():
+            table.pop("sha256")
+            table["sha256"] = digest(table)
+            self.p.save_work(b, "capture", table)
+
+        save_clock()
+        # Sources overlap in general. Their aligned two-frame observation does not.
+        with self.assertRaisesRegex(ValueError, "공통 촬영 시계"):
+            study.prepare_case(self.p, a, "op", PROTOCOL, proof, start=2, stop=4)
+        table["clock_id"] = "different"
+        save_clock()
+        key = study.prepare_case(self.p, a, "op", PROTOCOL, proof, start=2, stop=4)["id"]
+        read(self.p, key, SAFE)
+        table["clock_id"] = "test"
+        save_clock()
+        self.assertEqual(study.cases(self.p)[0]["status"], "stale")
+
+    def test_risk_reported_during_ordinary_review_withholds_another_camera_until_adjudicated(self):
+        quiet = self.general(1, recording="same")
+        b = self.source(2, recording="same", camera="B")
+        key = study.prepare_case(self.p, b, "op", PROTOCOL, PROOF, start=2, stop=10)["id"]
+        mark = dict(NEAR, first_seen=2, anchor_ns=[EPOCH+7*MS+1, EPOCH+7*MS+8])
+        study.suggest(self.p, key, "agent", mark)
+        self.assertEqual(study.cases(self.p, asset=quiet)[0]["status"], "agreed")
+        study.record_reading(self.p, key, "one", mark)
+        study.record_reading(self.p, key, "two", SAFE)
+        value = snapshot(self.p, freeze(self.p, "분쟁", plan(self.p, STREAM)))
+        self.assertIsNone(study.stream_truth(value, quiet)["windows"][0]["decision"])
+        result = fitness(self.p, value)
+        self.assertTrue(all(w["observed_ns"] is None for w in result["details"]["windows"]))
+        for task in ("early", "false_alarm"):
+            self.assertIn("ordinary_event", result["questions"][task]["blocked_by"])
+        study.record_reading(self.p, key, "three", dict(SAFE, reason="3자 확인"), adjudicate=True)
+        final = fitness(self.p, plan(self.p, STREAM))
+        self.assertEqual(final["profiles"]["train"]["ordinary"]["timed_windows"], 2)
+        self.assertNotIn("ordinary_event", final["findings"])
+        self.assertFalse(fitness(self.p, value)["catalog"]["eligible"])
+
+    def test_reference_must_cover_known_contact_and_risk_times_even_with_some_shared_frames(self):
+        a = self.source(1, recording="common")
+        b = self.source(2, recording="common", camera="B")
+        self.p.update(b, role="reference")
+        self.p.align(a, b, [[0, 0], [11, 11]])
+        proof = dict(PROOF, kind="multiview", reference=b, sha256=None)
+
+        def offset(steps):
+            clock = measured(self.p, b)
+            for row in clock["rows"]:
+                row[3] += steps * MS
+                row[4] += steps * MS
+            clock.pop("sha256")
+            clock["sha256"] = digest(clock)
+            self.p.save_work(b, "capture", clock)
+
+        offset(9)
+        event = self.approved(a, "E", evidence="reference", reference=b)
+        with self.assertRaisesRegex(ValueError, "접촉 후보"):
+            study.prepare_case(self.p, a, "op", PROTOCOL, proof, label=event.id, revision=event.rev)
+        # New evidence changes the clock. Reapprove the current label.
+        offset(8)
+        fresh = self.book.save(a, event.label, "주석", annotation=event.id, expected=event.rev, reason="시계 정정")
+        accepted = self.accept(fresh)
+        key = study.prepare_case(self.p, a, "op", PROTOCOL, proof, label=accepted.id, revision=accepted.rev)["id"]
+        answer = dict(NEAR, outcome="hit", passage="unknown", contact=[7, 9], anchor_kind="contact",
+                      anchor_ns=[EPOCH + 7*MS + 1, EPOCH + 7*MS + 8])
+        with self.assertRaisesRegex(ValueError, "기준 시각이 참조 시점"):
+            study.record_reading(self.p, key, "QA", answer)
+        read(self.p, key, dict(answer, anchor_ns=[EPOCH + 8*MS + 1, EPOCH + 8*MS + 8]))
+        self.assertEqual(study.cases(self.p)[0]["status"], "agreed")
+
+    def test_requesting_measurement_evidence_is_separate_from_video_only_review(self):
+        a = self.source(1)
+        event = self.approved(a, "E", evidence="direct")
+        proof = dict(PROOF, kind="video", sha256=None)
+        key = study.prepare_case(self.p, a, "op", PROTOCOL, proof, label=event.id, revision=event.rev)["id"]
+        read(self.p, key, dict(NEAR, outcome="hit", passage="unknown", contact=[7, 9], physical_direction=""))
+        b = self.source(2)
+        read(self.p, study.prepare_case(self.p, b, "op", PROTOCOL, proof, start=2, stop=10)["id"], SAFE)
+        self.event(3, safe=True)
+        current = plan(self.p, STREAM)
+        default = fitness(self.p, current)
+        self.assertIn("video_only", default["findings"])
+        self.assertTrue(default["questions"]["contact"]["meets_checks"])
+        held = fitness(self.p, current, measurement_only=True)
+        self.assertIn("event_measurement", held["questions"]["contact"]["blocked_by"])
+        self.assertIn("ordinary_measurement", held["questions"]["false_alarm"]["blocked_by"])
+        self.assertTrue(held["questions"]["replay"]["meets_checks"])
+
+    def test_trim_only_event_is_a_review_flag_and_never_becomes_original_truth(self):
+        a = self.general(0)
+        before = snapshot(self.p, freeze(self.p, "quiet", plan(self.p, STREAM)))
+        trim = render(self.p, a, "자르기", Recipe(1, 11))
+        child = render(self.p, trim, "배속", Recipe(0, 10, speed=2))
+        self.approved(child, "edited", evidence="direct")
+        held = fitness(self.p, before)
+        self.assertFalse(held["catalog"]["eligible"])
+        self.assertIn("child_only", held["questions"]["early"]["blocked_by"])
+        new = snapshot(self.p, freeze(self.p, "flagged", plan(self.p, STREAM)))
+        truth = study.stream_truth(new, a)
+        self.assertFalse(truth["events"])
+        self.assertEqual(truth["windows"][0]["status"], "stale")
+        self.assertIsNone(fitness(self.p, new)["details"]["windows"][0]["observed_ns"])
+
+    def test_composite_annotation_never_reclassifies_the_source_interval(self):
+        a = self.general(0)
+        boxes = {0: Box(11, 34, 19, 18), 11: Box(22, 34, 19, 18)}
+        child = render(self.p, a, "제거", Recipe(0, 12, motion=Motion("remove", boxes, {})))
+        grandchild = render(self.p, child, "자르기", Recipe(1, 11))
+        self.book.save(grandchild, Label("합성", "공", "표적", 0, 10), "QA")
+        result = fitness(self.p, plan(self.p, STREAM))
+        self.assertNotIn("child_only", result["findings"])
+        self.assertTrue(result["questions"]["false_alarm"]["meets_checks"])
+
     def test_clock_reset_between_consecutive_files_suppresses_false_denominator(self):
         self.event(1, recording="same")
         other = self.general(2, recording="same", first_ordinal=32)

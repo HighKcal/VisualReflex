@@ -301,6 +301,7 @@ def _fitness(ctx, args):
     if any(x is not None and x < 0 for x in limits.values()):
         raise ValueError("분할별 하한과 문맥 시간은 0 이상 정수로 지정하세요.")
     report = fitness(ctx.project, source, distinct_backgrounds=args.distinct_backgrounds,
+                     measurement_only=args.measurement_only,
                      cross_check=comparison.evidence(tables) if comparison else None,
                      progress=ctx.progress, **limits)
     for table in tables:
@@ -401,6 +402,7 @@ def register(add):
     p.add_argument("--out", help="전체 근거를 담은 새 비공개 JSON 파일")
     p.add_argument("--require", choices=QUESTIONS, action="append", help="선택한 검사 미충족 시 종료값 5. 반복 가능")
     p.add_argument("--distinct-backgrounds", action="store_true", help="배경 누락·공유 시 실사 과제 보류")
+    p.add_argument("--measurement-only", action="store_true", help="대상 판독에 별도 계측 근거가 없으면 관련 실사 과제 보류")
     for flag, label in (("groups", "출처 묶음 수"), ("events", "사건 수"), ("before-ms", "기준 전 문맥(ms)"),
                         ("after-ms", "기준 후 문맥(ms)")):
         p.add_argument("--min-" + flag, type=int, help=f"분할별 {label} 하한 (기본 미지정)")

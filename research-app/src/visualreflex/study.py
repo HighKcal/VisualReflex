@@ -59,8 +59,36 @@ def _coverage(db, snapshot, assets, align, needed):
             left, right = map(timeline, key)
             sync = Sync.fit((left.times[i], right.times[j]) for i, j in anchors)
             coverage[key] = (bisect_left(left.times, -sync.offset / sync.scale),
-                             bisect_left(left.times, (right.end - sync.offset) / sync.scale))
+                             bisect_left(left.times, (right.end - sync.offset) / sync.scale), left, right, sync)
     return coverage
+
+
+def _shared_clock(left, right):
+    return (left and right and left["clock_id"] == right["clock_id"]
+            and left["reference"] == right["reference"])
+
+
+def _bounds(record, start, stop):
+    first, last = record["rows"][start], record["rows"][stop - 1]
+    if first[2] == last[2] == "measured":
+        return first[3], last[4]
+    return None
+
+
+def _original_span(assets, source, mapping, asset, start, stop):
+    """Cover a marked edit's possible original time. Never project through a composite."""
+    seen = set()
+    while assets[asset]["kind"] != "original":
+        if assets[asset]["kind"] == "composite":
+            return None
+        require(asset not in seen and asset in source, "주석을 연결할 원본 계보가 없거나 순환합니다.")
+        seen.add(asset)
+        sequence = mapping(asset)
+        # Every supported edit samples its source in nondecreasing order.
+        # Cover intervening skips conservatively, without labelling them.
+        start, stop = sequence[start][0], sequence[stop - 1][0] + 1
+        asset = source[asset]
+    return asset, start, stop
 
 
 class View:
@@ -74,6 +102,8 @@ class View:
             self.assets = {a["id"]: a for a in tables["assets"]}
             self.clocks = snapshot["capture"]
             self.align = {(r["left_asset"], r["right_asset"]): r["pairs"] for r in tables["alignments"]}
+            source = {r["child"]: r["parent"] for r in tables["parents"] if r["role"] == "source"}
+            mapping = {r["asset"]: r["mapping"] for r in tables["frame_index"]}.__getitem__
             owners = {r["id"]: r["asset"] for r in tables["annotations"]}
             self.latest = {}
             for r in tables["revisions"]:
@@ -87,6 +117,7 @@ class View:
                 "SELECT asset,value FROM work WHERE key='capture' AND value!='null'")}
             ctx = _Context(db)
             self.align = ctx.alignments
+            source, mapping = ctx.source, ctx.mapping
             self.latest = {k: dict(asset=r.asset, rev=r.rev, state=r.state, data=r.label.to_dict(), stale=r.stale)
                            for k, r in _current(db, ctx).items()}
             for key, actor in db.execute("SELECT annotation,actor FROM revisions"):
@@ -103,16 +134,61 @@ class View:
             scope = camera(self.log.source(asset))
             self.recordings[scope[0]].append(asset)
         self.marked = defaultdict(list)
-        for r in self.latest.values():
-            if r["state"] != "withdrawn":
-                self.marked[r["asset"]].append((r["data"]["start"], r["data"]["stop"]))
         self.labels = defaultdict(list)
+        self.transferred = defaultdict(list)
         for key, r in self.latest.items():
             self.labels[r["asset"]].append(key)
+            if r["state"] != "withdrawn":
+                span = _original_span(self.assets, source, mapping, r["asset"], r["data"]["start"], r["data"]["stop"])
+                if span:
+                    root, start, stop = span
+                    self.marked[root].append((start, stop))
+                    if root != r["asset"]:
+                        self.transferred[root].append((key, start, stop))
         self._checked_head = None
+        self._flag_head = None
+        self._flags = {}
 
     def requests(self, asset):
         return [self.log.active[key] for key in sorted(self.log.by_asset[asset])]
+
+    def ordinary_alerts(self, asset):
+        """Only human observations can challenge another view's quiet interval.
+
+        While disputed, preserve either reader's concern. Once adjudicated,
+        use the third reading. This never creates an event or a danger label.
+        """
+        if self._flag_head != self.log.head:
+            self._flags = defaultdict(dict)
+            for key, row in self.log.active.items():
+                case = row["data"]
+                if case["label"]:
+                    continue
+                votes = self.log.readings[key]
+                for vote in votes[-1:] if len(votes) == 3 else votes:
+                    answer = vote["data"]["answer"]
+                    if answer["outcome"] == "hit" or answer["risk"] == "danger" or answer["passage"] == "near":
+                        self._flags[row["asset"]][key] = (case["start"], case["stop"])
+            self._flag_head = self.log.head
+        return self._flags.get(asset, {})
+
+    def child_only(self, asset, included):
+        """Find events marked in an edit but not covered by a selected original annotation."""
+        if not self.transferred[asset]:
+            return
+
+        def subject(data):
+            return tuple(identity(data[k]) for k in ("event", "subject", "target"))
+
+        originals = defaultdict(list)
+        for label in self.labels[asset]:
+            if label in included:
+                data = self.latest[label]["data"]
+                originals[subject(data)].append((data["start"], data["stop"]))
+        for label, start, stop in self.transferred[asset]:
+            spans = originals[subject(self.latest[label]["data"])]
+            if not any(i <= start and stop <= j for i, j in spans):
+                yield label
 
     def _source(self, asset):
         info = self.assets[asset]
@@ -148,7 +224,7 @@ class View:
             other, reference_camera = camera(self.log.source(ref))
             require(take == other and primary_camera != reference_camera,
                     "복수 시점은 같은 촬영 묶음의 서로 다른 카메라 ID와 자료를 지정하세요.")
-            start, stop = self.coverage[asset, ref]
+            start, stop, *_ = self.coverage[asset, ref]
             require(start <= lo and hi <= stop,
                     f"동기화한 참조 화면은 주 영상 순번 [{start}, {stop})에만 대응합니다. 의뢰 전 구간을 확인하세요.")
             sources.append(secondary)
@@ -170,7 +246,30 @@ class View:
             require(not any(i < hi and j > lo for i, j in self.marked[asset]),
                     "일반 관측 구간이 사건 주석과 겹칩니다. 미작업을 비위험으로 처리하지 않습니다.")
             self._check_ordinary(asset, lo, hi)
+        if ref:
+            self._check_reference_time(asset, case, payload or {})
         return digest([sources, pairs, payload])
+
+    def _check_reference_time(self, asset, case, answer):
+        ref = case["evidence"]["reference"]
+        clock, second = self.clocks.get(asset), self.clocks.get(ref)
+        if not ref or not _shared_clock(clock, second):
+            return
+        _, _, left, right, sync = self.coverage[asset, ref]
+        lo, hi = case["start"], case["stop"]
+        first, last = (right.at(sync(left.times[i])) for i in (lo, hi - 1))
+        span = _bounds(second, first, last + 1)
+        if not span:
+            return
+        # Only reject definite contradictions. Matching envelopes cannot
+        # establish sub-frame synchronization or continuous visibility.
+        for label, pair in (("의뢰", (lo, hi)), ("접촉 후보", answer.get("contact")),
+                            ("위험 기준", answer.get("anchor"))):
+            if pair and (measured := _bounds(clock, *pair)):
+                require(measured[0] < span[1] and span[0] < measured[1],
+                        f"표시 동기화와 공통 촬영 시계가 충돌합니다. {label} 측정 구간과 참조 시점이 겹치지 않습니다.")
+        if ns := answer.get("anchor_ns"):
+            require(ns[0] < span[1] and span[0] < ns[1], "위험 기준 시각이 참조 시점의 측정 범위 밖입니다.")
 
     def _check_ordinary(self, asset, lo, hi):
         card = self.log.source(asset)
@@ -183,7 +282,7 @@ class View:
                 # mark in any other view must be resolved before declaring
                 # the whole protected scene event-free.
                 if self.marked[other]:
-                    self._check_other_view(asset, lo, hi, other)
+                    self._check_other_view(asset, lo, hi, other, self.marked[other])
                 continue
             start = card["first_ordinal"]
             second = self.log.source(other)["first_ordinal"]
@@ -195,22 +294,16 @@ class View:
                 require(not any(i + second < hi + start and j + second > lo + start for i, j in intervals),
                         "같은 촬영·카메라의 다른 영상에 겹치는 사건 또는 일반 관측 구간이 있습니다.")
 
-    def _check_other_view(self, asset, lo, hi, other):
+    def _check_other_view(self, asset, lo, hi, other, intervals):
         clock, second = self.clocks.get(asset), self.clocks.get(other)
-        require(clock and second and other not in self.bad_clocks
-                and clock["clock_id"] == second["clock_id"] and clock["reference"] == second["reference"],
+        require(other not in self.bad_clocks and _shared_clock(clock, second),
                 "같은 촬영의 다른 시점에 사건이 있습니다. 공통 촬영 시계와 노출 기준을 확인하세요.")
-
-        def bounds(record, start, stop):
-            first, last = record["rows"][start], record["rows"][stop - 1]
-            require(first[2] == last[2] == "measured",
+        window = _bounds(clock, lo, hi)
+        for i, j in intervals:
+            mark = _bounds(second, i, j)
+            require(window and mark,
                     "다른 시점의 사건과 구분하려면 양쪽 구간의 처음과 마지막 촬영 시각이 필요합니다.")
-            return first[3], last[4]
-
-        start, end = bounds(clock, lo, hi)
-        for i, j in self.marked[other]:
-            a, b = bounds(second, i, j)
-            require(end <= a or b <= start,
+            require(window[1] <= mark[0] or mark[1] <= window[0],
                     "같은 촬영의 다른 시점에 시간상 겹칠 수 있는 사건이 있습니다. 일반 구간을 다시 확인하세요.")
 
     def _stream(self, asset):
@@ -245,6 +338,8 @@ class View:
             require(not any(actor_key(r["actor"]) in self.log.proposers[key] for r in votes),
                     "같은 의뢰에서 제안자가 독립 판독에 참여했습니다. 다시 의뢰하세요.")
             require(self.binding(asset, data) == data["binding"], "촬영 정보·시계·영상 대응 또는 근거가 바뀌었습니다.")
+            for reading in readings:
+                self._check_reference_time(asset, data, reading["answer"])
         except ValueError as exc:
             status = "stale"
             reasons.append(str(exc))
@@ -296,6 +391,18 @@ class View:
 
     def describe(self, row, *, blind=False):
         report = self._assess(row, blind=blind)
+        # Keep open and disputed readings blind and available for adjudication.
+        if report["status"] in ("agreed", "adjudicated") and not row["data"]["label"]:
+            asset = row["asset"]
+            recording, primary = camera(self.log.source(asset))
+            try:
+                for other in self.recordings[recording]:
+                    if camera(self.log.source(other))[1] != primary and (alerts := self.ordinary_alerts(other)):
+                        self._check_other_view(asset, report["start"], report["stop"], other, alerts.values())
+            except ValueError as exc:
+                report["status"] = "conflict"
+                if not blind:
+                    report["reasons"].append(f"다른 시점의 일반 판독에 사건 후보가 있습니다. {exc}")
         if report["status"] in ("agreed", "adjudicated") and row["id"] in self._inconsistent():
             report["status"] = "conflict"
             if not blind:
@@ -382,6 +489,7 @@ def _decide(project, case_id, actor, answer, *, suggestion, adjudicate, progress
         if not suggestion and case["status"] not in (("disputed",) if adjudicate else ("pending", "single")):
             raise Conflict("독립 판독 상태가 바뀌었거나 이미 처리했습니다. 다시 확인하세요.")
         validate_answer(answer, case)
+        view._check_reference_time(case["asset"], case, answer)
         ns = answer["anchor_ns"]
         if ns:
             samples = view.clocks[case["asset"]]["rows"]
