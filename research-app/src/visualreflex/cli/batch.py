@@ -17,7 +17,7 @@ FORMAT = "visualreflex.batch/2"
 LEGACY = "visualreflex.batch/1"
 MAX_JOBS = 256
 IDENTIFIER = r"[a-zA-Z][a-zA-Z0-9_-]{0,47}"
-REFERENCE = re.compile(rf"@({IDENTIFIER})\.(id|asset|source|manifest|manifest_sha256|out|queue|items\.[0-9]+\.id)")
+REFERENCE = re.compile(rf"@({IDENTIFIER})\.(id|asset|source|manifest|manifest_sha256|out|queue|version|items\.[0-9]+\.id)")
 EXAMPLE = """-p DIR batch check '[{"id":"v","args":["video","info","VIDEO"]}]'"""
 
 
@@ -124,7 +124,7 @@ def _save(path, body):
     return sha256(encoded).hexdigest()
 
 
-def _tree(folder, progress, stamps=None, response_sha=None):
+def _tree(folder, progress, stamps=None, expected=None):
     if folder.is_symlink() or not folder.is_dir():
         raise ValueError(f"결과 폴더가 없거나 링크입니다. {folder}")
     files = {}
@@ -136,8 +136,8 @@ def _tree(folder, progress, stamps=None, response_sha=None):
         if stamps is not None:
             stamps[path] = file_identity(path)
         files[str(path.relative_to(folder))] = file_hash(path, progress) if path.is_file() else None
-    if response_sha is not None and files.get("response.json") != response_sha:
-        raise Problem("invalid_run", f"응답 저장 중 내용이 변경되거나 사라졌습니다. {folder}", exit=5,
+    if expected and any(files.get(k) != v for k, v in expected.items()):
+        raise Problem("invalid_run", f"응답 또는 생성 파일이 저장 중 변경되거나 사라졌습니다. {folder}", exit=5,
                       hint="실제 저장한 결과를 확인하고 남은 작업만 새 폴더에 실행하세요.")
     return digest(files)
 
@@ -309,7 +309,7 @@ def _bind(value, completed, cache):
         raise ValueError(f"사용 가능한 ID 또는 경로가 아닙니다. {value}") from exc
 
 
-def _step(ctx, job, work, completed, expected, records):
+def _step(ctx, job, work, completed, expected, records, outputs):
     parsed = job["args"]
     stamps = {}
 
@@ -358,6 +358,10 @@ def _step(ctx, job, work, completed, expected, records):
         guard()
         try:
             result = args._fn(ctx, args)
+            if values.get("out") is not None:
+                folder = work / "files"
+                outputs[folder] = file_identity(folder)
+                outputs.update((path, file_identity(path)) for path in folder.rglob("*"))
         except Exception as exc:
             if isinstance(exc, Problem) and exc.code == "inputs_changed":
                 raise
@@ -437,12 +441,13 @@ def run(ctx, args):
             continue
         work = run_dir / key
         work.mkdir()
+        outputs = {}
         row = dict(id=key, command=job["command"], before=state(ctx.project))
         try:
             if row["before"] != observed:
                 raise Problem("state_changed", "단계 사이에 프로젝트가 변경되었습니다.", exit=4)
             ctx.expected_state = observed
-            result = _step(ctx, job, work, completed, getattr(args, "expect", None), records)
+            result = _step(ctx, job, work, completed, getattr(args, "expect", None), records, outputs)
             observed = state(ctx.project)
             if observed != ctx.expected_state:
                 raise Problem("state_changed", "작업 중 프로젝트가 변경되었습니다.",
@@ -457,9 +462,12 @@ def run(ctx, args):
             code = issue.exit
         if row.get("error") in ("state_changed", "inputs_changed") or observed != ctx.expected_state:
             resumable = False
-        expected = _save(work / "response.json", response)
+        expected = {"response.json": _save(work / "response.json", response)}
+        if response["ok"] and row["command"] == "edit plan" and result.get("queue"):
+            expected[str(result["queue"].relative_to(work))] = result["queue_sha256"]
         row.update(after=observed, response=str(work / "response.json"),
                    tree_sha256=_tree(work, quiet, stamps, expected))
+        _unchanged(outputs)
         steps.append(row)
         if response["ok"]:
             completed[key] = (work, row["tree_sha256"])

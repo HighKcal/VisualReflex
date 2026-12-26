@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from hashlib import sha256
 import json
 from pathlib import Path
 
@@ -119,6 +120,7 @@ def write_queue(path: Path, project: Project, source: str, index: Index, entries
     payload = dumps(obj) + "\n"
     with new_output(path) as out:
         out.write(payload)
+    return sha256(payload.encode("utf-8")).hexdigest()
 
 
 def read_queue(path: Path, project: Project, source: str, index: Index):

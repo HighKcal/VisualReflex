@@ -276,11 +276,10 @@ def plan(ctx, args):
         if args.details:
             row["recipe"] = recipe.to_dict()
         items.append(row)
-    if out is not None:
-        write_queue(out, ctx.project, asset, index, entries)
+    checksum = write_queue(out, ctx.project, asset, index, entries) if out is not None else None
     return dict(source=asset, source_sha256=ctx.project.asset(asset)["sha256"], count=len(entries),
                 frames=sum(r["frames"] for r in items), rgb_bytes=sum(r["rgb_bytes"] for r in items),
-                rebound_plates=changed, queue=out, items=items, warnings=index.meta["warnings"])
+                rebound_plates=changed, queue=out, queue_sha256=checksum, items=items, warnings=index.meta["warnings"])
 
 
 def _estimated(info, timeline, ordinal):

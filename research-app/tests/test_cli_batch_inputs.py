@@ -256,6 +256,26 @@ class BatchInputsTests(CliCase):
         self.assertNotIn("wrong", [a["name"] for a in self.p.assets()])
         self.cli("batch", "verify", self.out, status=5)
 
+    def test_batch_binds_exported_edit_queue_to_the_producers_exact_bytes(self):
+        spec = jobs(("plan", "edit", "plan", self.a, "--brightness", "8", "--out", "queue.json"),
+                    ("create", "edit", "render", self.a, "--queue", "@plan.queue"))
+        token = self.check(spec)["confirmation"]
+        args = catalogue().parse_args(["batch", "run", spec, "--confirm", token, "--apply", "--out", str(self.out)])
+        original = batch._save
+
+        def change(path, body):
+            if path.name == "response.json" and path.parent.name == "plan":
+                output = path.parent / "files" / "queue.json"
+                data = json.loads(output.read_text())
+                data["items"][0][1]["look"]["brightness"] = 15
+                output.write_text(json.dumps(data))
+            return original(path, body)
+
+        with chdir(self.root), patch.object(batch, "_save", change), self.assertRaises(Problem) as exc:
+            invoke(Context(self.p.root), args, {})
+        self.assertEqual(exc.exception.code, "invalid_run")
+        self.assertEqual(len(self.p.assets()), 1)
+
     def test_recheck_earlier_receipt_at_the_end_of_verification(self):
         spec = jobs(("first", "video", "info", self.a), ("second", "project", "status"))
         self.cli("batch", "run", spec, "--out", self.out)
