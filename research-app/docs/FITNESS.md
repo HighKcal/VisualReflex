@@ -65,6 +65,7 @@ p="$d/practice.vrstudio"
 - `pairs`는 주 시점의 장수, `measured_pairs`는 실제 시각을 대조한 쌍 수다. `clock_issue`는 시계·노출 기준 문제를 구분한다. `issues`는 문제가 있는 **쌍**을 사유별로 센다. `examples`는 앞쪽 최대 3쌍의 0 시작 주·참조 순번, 측정 상태·범위와 시각 차이 경계다.
 - `max_abs_delta_ns`와 `worst_pair`는 측정된 쌍의 최대 시차 상한과 그 첫 쌍이다. `critical.contact`와 `critical.anchor`는 후보별 주·참조 순번 범위, 실측 범위, 중첩 여부와 보류 쌍 수다. `issues`가 비어도 별도 기준 시각과 겹치지 않으면 `mismatch`다. 별도 위험 기준이 있으면 `critical.anchor.anchor_ns`를 `primary_ns` 및 `reference_ns`와 대조한다. 세 범위에 공통 시각이 있어야 한다.
 - 기본 응답의 `findings.reference_time_mismatch.examples`에서 `critical_mismatches`가 `["anchor"]`면 위험 기준 범위에서만 중첩이 실패했다. 장별 사유는 `issues`, 허용 시차는 `max_pair_skew_ns`에 따로 표시한다. `--summary`는 건수만 준다. `--details`를 쓰면 `details.events[].reference_time`에서 범위를 직접 확인할 수 있다.
+- 별개 입력으로 의뢰한 [같은 사건의 판정](STUDY.md)도 함께 본다. `review_conflict`는 승인과의 충돌 또는 다른 의뢰와의 모순을 포함한다. `details.events[].reasons`와 `study cases`의 사유에서 촬영 시각이 맞지 않는 사례를 확인한다. 한 의뢰의 `reference_time`이 정상이거나 참조 영상이 없어도 발생할 수 있다.
 - 기존 판본에도 같은 검사를 다시 적용한다. 사용자 입력·지문을 바꾸지 않는다. 예전 [연속 출력](STREAM.md)의 비공개 `truth.json`이 새 검사와 다르면 원본 폴더를 보존하고 원인 확인 후 새 경로로 내보내 재검증한다.
 
 ## 사용 전 재검사

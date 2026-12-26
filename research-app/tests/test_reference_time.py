@@ -12,6 +12,107 @@ from visualreflex.releases import export_bundle, freeze, restore_bundle, snapsho
 from visualreflex.streams import export_stream, verify_stream
 
 
+class CrossCaseTimeTests(CliCase):
+    """Two independently commissioned input views of one simulated event."""
+
+    def review(self, index, contact, *, delta=0, exposure="exposure_start", clock_id="test",
+               anchor=None, instant=None, event="E", reference=None):
+        key = self.original(index)
+        self.p.update(key, origin="recording")
+        recorded(self.p, key, dict(SOURCE, camera=str(index)))
+        table = measured(self.p, key)
+        table.pop("sha256")
+        table.update(clock_id=clock_id, reference=exposure)
+        for row in table["rows"]:
+            row[3] += delta
+            row[4] += delta
+        table["sha256"] = digest(table)
+        self.p.save_work(key, "capture", table)
+        proof = PROOF
+        if reference:
+            self.p.align(key, reference, [[0, 0], [11, 11]])
+            proof = dict(PROOF, kind="multiview", reference=reference, sha256=None)
+        label = self.approved(key, event, evidence="reference" if reference else "sensor",
+                              reference=reference, contact=tuple(contact))
+        case = study.prepare_case(self.p, key, "QA", PROTOCOL, proof, label=label.id, revision=label.rev)
+        answer = dict(NEAR, outcome="hit", passage="unknown", contact=contact,
+                      anchor_kind="boundary" if anchor else "contact", anchor=anchor or contact, anchor_ns=instant)
+        for actor in ("A", "B"):
+            study.record_reading(self.p, case["id"], actor, answer)
+        return case["id"]
+
+    def test_common_clock_rejects_disjoint_contact_even_with_shared_broad_anchor(self):
+        broad = [EPOCH + 3*MS + 1, EPOCH + 7*MS + 8]
+        self.review(0, [3, 4], instant=broad)
+        last = self.review(1, [7, 8], instant=broad)
+        for case in study.cases(self.p):
+            self.assertEqual(case["status"], "conflict")
+            self.assertIn("촬영 시각", " ".join(case["reasons"]))
+            self.assertEqual(case["decision"]["anchor_ns"], broad)
+        for case in study.cases(self.p, blind=True):
+            self.assertFalse(case["reasons"])
+            self.assertIsNone(case["decision"])
+        preview = plan(self.p, STREAM)
+        live = fitness(self.p, preview)
+        version = freeze(self.p, "엇갈린 근거", preview)
+        frozen = snapshot(self.p, version)
+        for r in (live, fitness(self.p, frozen)):
+            self.assertIn("review_conflict", r["questions"]["early"]["blocked_by"])
+            self.assertFalse(any(r["profiles"]["train"]["confirmed_events"].values()))
+            self.assertIn("촬영 시각", r["details"]["events"][0]["reasons"][0])
+        root = self.root / "out"
+        result = export_stream(self.p, version, root)
+        self.assertEqual(verify_stream(self.p, version, root, expected=result["manifest_sha256"])["frames"], 24)
+        truths = [json.loads(path.read_text())["events"][0]["review"] for path in root.rglob("truth.json")]
+        self.assertEqual([r["decision"] for r in truths], [None, None])
+        study.withdraw(self.p, last, "QA", "근거 재조사")
+        self.assertEqual(study.cases(self.p)[0]["status"], "agreed")
+        self.assertEqual(snapshot(self.p, version), frozen)
+        self.assertIn("review_conflict", fitness(self.p, frozen)["findings"])
+
+    def test_contact_and_boundary_are_distinct_and_both_compared(self):
+        self.review(0, [7, 8], anchor=[1, 2])
+        other = self.review(1, [7, 8], anchor=[2, 3])
+        self.assertEqual([r["status"] for r in study.cases(self.p)], ["conflict"] * 2)
+        study.withdraw(self.p, other, "QA", "경계 재조사")
+        self.review(2, [8, 9], anchor=[1, 2])
+        self.assertEqual([r["status"] for r in study.cases(self.p)], ["conflict"] * 2)
+
+    def test_actual_clock_and_exposure_not_ordinals_or_pts(self):
+        self.review(0, [3, 4])
+        self.review(1, [7, 8], delta=-4*MS + 9)
+        self.review(2, [7, 8], exposure="exposure_end")
+        self.review(3, [7, 8], clock_id="other")
+        self.review(4, [7, 8], event="elsewhere")
+        self.assertEqual([r["status"] for r in study.cases(self.p)], ["agreed"] * 5)
+        self.review(5, [3, 4], delta=10)
+        states = [r["status"] for r in study.cases(self.p)]
+        self.assertEqual(states.count("conflict"), 3)
+        self.assertEqual(states.count("agreed"), 3)
+
+    def test_each_anchor_must_share_a_time_with_the_other_measured_interval(self):
+        t = EPOCH + 3*MS
+        self.review(0, [3, 4], instant=[t, t+5])
+        self.review(1, [3, 4], delta=5, instant=[t, t+15])
+        self.assertEqual([r["status"] for r in study.cases(self.p)], ["conflict"] * 2)
+
+    def test_valid_paired_reference_can_narrow_a_shared_contact(self):
+        ref = self.original(2)
+        self.p.update(ref, origin="recording", role="reference")
+        recorded(self.p, ref, dict(SOURCE, camera="side"))
+        table = measured(self.p, ref)
+        table.pop("sha256")
+        for row in table["rows"]:
+            row[3] += 6
+            row[4] += 6
+        table["sha256"] = digest(table)
+        self.p.save_work(ref, "capture", table)
+        self.review(0, [3, 4], reference=ref)
+        self.assertTrue(study.cases(self.p)[0]["reference_time"]["usable"])
+        self.review(1, [3, 4], delta=-4)
+        self.assertEqual([r["status"] for r in study.cases(self.p)], ["conflict"] * 2)
+
+
 class ReferenceTimeTests(CliCase):
     def setUp(self):
         super().setUp()

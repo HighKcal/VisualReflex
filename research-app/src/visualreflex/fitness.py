@@ -334,6 +334,8 @@ def _scan(db, selection, view, current, included, inputs, assignment, checks, cr
                           protocol=report["protocol_sha256"] if report else None,
                           risk=item["risk"], outcome=item["outcome"], interval=item["interval"])
             details["events"].append(record)
+            if report and report["reasons"]:
+                record["reasons"] = report["reasons"]
             _reference(report, record, checks, EVENT)
             if not report or not report["decision"]:
                 if status not in ("agreed", "adjudicated"):

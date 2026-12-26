@@ -31,6 +31,15 @@ def bounds(clock, start, stop):
     return None
 
 
+def common_span(ranges):
+    """Return the exact half-open intersection, preserving integer ns."""
+    spans = iter(ranges)
+    start, stop = next(spans)
+    for lo, hi in spans:
+        start, stop = max(start, lo), min(stop, hi)
+    return (start, stop) if start < stop else None
+
+
 def critical_spans(left, right, sync, clock, second, answer):
     """Compare event evidence on common clocks, including interframe events."""
     critical = {}
@@ -49,7 +58,7 @@ def critical_spans(left, right, sync, clock, second, answer):
                 if "anchor_ns" in item:
                     ranges.append(item["anchor_ns"])
                 # A pair tolerance does not expand a measured event interval.
-                item["overlap"] = max(x[0] for x in ranges) < min(x[1] for x in ranges)
+                item["overlap"] = common_span(ranges) is not None
     return critical
 
 

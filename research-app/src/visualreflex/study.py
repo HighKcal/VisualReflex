@@ -348,12 +348,39 @@ class View:
                     reasons=[] if blind else reasons, protocol_sha256=digest(data["protocol"]),
                     **{k: data[k] for k in ("start", "stop", "protocol", "evidence", "clock_id")})
 
+    def _reference_time(self, report, answer):
+        asset, ref = report["asset"], report["evidence"]["reference"]
+        _, _, left, right, sync = self.coverage[asset, ref]
+        return timing.reference_time(left, right, sync, self.clocks.get(asset), self.clocks.get(ref),
+                                     report, answer)
+
+    def _event_times(self, report):
+        """Constrain each candidate by this case's usable measurements only."""
+        answer = report["decision"]
+        clock = self.clocks[report["asset"]]
+        critical = {}
+        if report["evidence"]["reference"]:
+            paired = self._reference_time(report, answer)
+            if paired["usable"]:
+                critical = paired["critical"]
+        for field in ("contact", "anchor"):
+            span = answer[field]
+            if not span or not (primary := timing.bounds(clock, *span)):
+                continue
+            ranges = [primary]
+            if field in critical:
+                ranges.append(critical[field]["reference_ns"])
+            if answer["anchor_ns"] and (field == "anchor" or answer["anchor_kind"] == "contact"):
+                ranges.append(answer["anchor_ns"])
+            yield field, timing.common_span(ranges)
+
     def _inconsistent(self):
         # Compare only completed decisions about the same subject, target and
         # protocol. Frame numbers from distinct cameras have no common origin.
         if self._checked_head == self.log.head:
             return self._conflicts
         values, intervals = defaultdict(dict), defaultdict(dict)
+        measured = defaultdict(list)
         for key, row in self.log.active.items():
             label = row["data"]["label"]
             if not label or len(self.log.readings[key]) < 2:
@@ -378,13 +405,29 @@ class View:
                     intervals[event, scope, field][key] = [n + (offset or 0) for n in span]
             if answer["anchor_ns"]:
                 intervals[event, report["clock_id"], "ns"][key] = answer["anchor_ns"]
-        conflicts = set()
+            if clock := self.clocks.get(asset):
+                measured[event, clock["clock_id"], clock["reference"]].append(report)
+        conflicts = {}
+        reason = "같은 사건·물체·규약의 다른 의뢰와 판정 또는 기준 구간이 충돌합니다."
         for rows in values.values():
             if len(set(rows.values())) > 1:
-                conflicts.update(rows)
+                conflicts.update(dict.fromkeys(rows, reason))
         for rows in intervals.values():
-            if max(start for start, _ in rows.values()) >= min(stop for _, stop in rows.values()):
-                conflicts.update(rows)
+            if not timing.common_span(rows.values()):
+                conflicts.update(dict.fromkeys(rows, reason))
+        for reports in measured.values():
+            if len(reports) < 2:
+                continue
+            by_field = defaultdict(dict)
+            for report in reports:
+                for field, span in self._event_times(report):
+                    by_field[field][report["id"]] = span
+            for field, rows in by_field.items():
+                if len(rows) > 1 and (None in rows.values() or not timing.common_span(rows.values())):
+                    what = "접촉 후보" if field == "contact" else "위험 기준"
+                    message = f"같은 사건·물체·규약의 {what}에 공통 촬영 시각이 없습니다. 시계와 근거를 확인하세요."
+                    for key in rows:
+                        conflicts.setdefault(key, message)
         self._conflicts, self._checked_head = conflicts, self.log.head
         return conflicts
 
@@ -402,19 +445,16 @@ class View:
                 report["status"] = "conflict"
                 if not blind:
                     report["reasons"].append(f"다른 시점의 일반 판독에 사건 후보가 있습니다. {exc}")
-        if report["status"] in ("agreed", "adjudicated") and row["id"] in self._inconsistent():
+        if report["status"] in ("agreed", "adjudicated") and (reason := self._inconsistent().get(row["id"])):
             report["status"] = "conflict"
             if not blind:
-                report["reasons"].append("같은 사건·물체·규약의 다른 의뢰와 판정 또는 기준 구간이 충돌합니다.")
+                report["reasons"].append(reason)
         ref = report["evidence"]["reference"]
         if ref and report["status"] != "stale":
-            asset = report["asset"]
-            _, _, left, right, sync = self.coverage[asset, ref]
             answer = report["decision"]
             if not blind and answer is None and report["label"]:
                 answer = self.latest[report["label"]]["data"]
-            report["reference_time"] = timing.reference_time(
-                left, right, sync, self.clocks.get(asset), self.clocks.get(ref), report, answer)
+            report["reference_time"] = self._reference_time(report, answer)
         return report
 
     def truth(self, asset, included, *, diagnostics=False):
