@@ -90,8 +90,11 @@ def _open(path, stamps, writing):
 def _transfer(handle, data, writing):
     if writing:
         handle.write(data)
-    else:
-        require(handle.read(len(data)) == data, f"판본과 연속 입력 내용이 다릅니다. {Path(handle.name).name}")
+    elif handle.read(len(data)) != data:
+        name = Path(handle.name).name
+        hint = (" 기존 자료를 보존하고 파일 변경과 앱 판본별 방향·촬영 시각 검사 차이를 확인하세요."
+                if name == "truth.json" else "")
+        raise ValueError(f"판본과 연속 입력 내용이 다릅니다. {name}{hint}")
 
 
 def _sequence(value, item, samples, path, inputs, private, *, truth, progress, start, total, stamps, writing):

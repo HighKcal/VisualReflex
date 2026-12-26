@@ -5,7 +5,8 @@ from bisect import bisect_left
 from collections import defaultdict
 import json
 
-from .capture import _fingerprint
+from . import fitness_time as timing
+from .capture import validate_capture
 from .dataset import digest, read_snapshot, snapshot_inputs
 from .labels import _Context, _current, identity
 from .media import EDIT_TAG, Index, check_files, quiet
@@ -35,44 +36,36 @@ def camera(source):
     return identity(source["recording"]), identity(source["camera"])
 
 
-def _coverage(db, snapshot, assets, align, needed):
-    """All primary display ordinals with a reference frame, without clamping."""
-    if not needed:
-        return {}
+def _coverage(db, snapshot, assets, align, needed, clocks):
+    """Validate evidence against raw PTS once, retaining only paired timelines."""
+    if not needed and not clocks:
+        return {}, {}
     samples = {r["asset"]: r["samples"] for r in snapshot["tables"]["frame_index"]} if snapshot else {}
-    times = {}
-
-    def timeline(key):
-        if key not in times:
-            meta = assets[key]["meta"]
-            if snapshot:
-                raw = samples[key]
-            else:
-                meta = json.loads(meta)
-                raw = unpack(db.execute("SELECT samples FROM frame_index WHERE asset=?", (key,)).fetchone()[0])
-            times[key] = Index.restore(meta, raw).timeline
-        return times[key]
+    paired = {asset for pair in needed if align.get(pair) for asset in pair}
+    times, invalid = {}, {}
+    for key in paired | clocks.keys():
+        meta = assets[key]["meta"]
+        if snapshot:
+            raw = samples[key]
+        else:
+            meta = json.loads(meta)
+            raw = unpack(db.execute("SELECT samples FROM frame_index WHERE asset=?", (key,)).fetchone()[0])
+        index = Index.restore(meta, raw)
+        try:
+            validate_capture(assets[key], index, clocks.get(key))
+        except ValueError as exc:
+            invalid[key] = str(exc)
+        if key in paired:
+            times[key] = index.timeline
 
     coverage = {}
     for key in needed:
         if anchors := align.get(key):
-            left, right = map(timeline, key)
+            left, right = (times[k] for k in key)
             sync = Sync.fit((left.times[i], right.times[j]) for i, j in anchors)
             coverage[key] = (bisect_left(left.times, -sync.offset / sync.scale),
                              bisect_left(left.times, (right.end - sync.offset) / sync.scale), left, right, sync)
-    return coverage
-
-
-def _shared_clock(left, right):
-    return (left and right and left["clock_id"] == right["clock_id"]
-            and left["reference"] == right["reference"])
-
-
-def _bounds(record, start, stop):
-    first, last = record["rows"][start], record["rows"][stop - 1]
-    if first[2] == last[2] == "measured":
-        return first[3], last[4]
-    return None
+    return coverage, invalid
 
 
 def _original_span(assets, source, mapping, asset, start, stop):
@@ -122,17 +115,23 @@ class View:
                            for k, r in _current(db, ctx).items()}
             for key, actor in db.execute("SELECT annotation,actor FROM revisions"):
                 self.actors[key].add(participant(actor))
-        self.bad_clocks = {a for a, clock in self.clocks.items()
-                           if not isinstance(clock, dict) or clock.get("sha256") != _fingerprint(clock)}
         pairs = {(r["asset"], r["data"]["evidence"]["reference"]) for r in self.log.active.values()
                  if r["data"]["evidence"]["reference"]}
         if preparing and preparing[1]:
             pairs.add(preparing)
-        self.coverage = _coverage(db, snapshot, self.assets, self.align, pairs)
         self.recordings = defaultdict(list)
         for asset in self.log.sources:
             scope = camera(self.log.source(asset))
             self.recordings[scope[0]].append(asset)
+        # An ordinary window also relies on the clocks of other cameras in
+        # its recording, even without an explicit multiview evidence link.
+        active = {r["asset"] for r in self.log.active.values()}
+        if preparing:
+            active.add(preparing[0])
+        used = {k for group in self.recordings.values() if not active.isdisjoint(group) for k in group}
+        used.update(ref for _, ref in pairs)
+        clocks = {k: self.clocks[k] for k in used & self.clocks.keys()}
+        self.coverage, self.bad_clocks = _coverage(db, snapshot, self.assets, self.align, pairs, clocks)
         self.marked = defaultdict(list)
         self.labels = defaultdict(list)
         self.transferred = defaultdict(list)
@@ -193,7 +192,8 @@ class View:
     def _source(self, asset):
         info = self.assets[asset]
         require(asset in self.log.sources, "촬영 정보를 먼저 등록하세요. study source")
-        require(asset not in self.bad_clocks, "촬영 기록의 내용 지문이 다릅니다.")
+        if asset in self.bad_clocks:
+            raise ValueError(f"촬영 기록 오류 · {self.bad_clocks[asset]}")
         require(info["kind"] == "original" and not info["archived"]
                 and info["origin"] in ("simulation", "recording"), "보관되지 않은 실사 또는 모의 원본이 필요합니다.")
         return dict(card=self.log.sources[asset]["id"], clock=(self.clocks.get(asset) or {}).get("sha256"),
@@ -247,25 +247,24 @@ class View:
                     "일반 관측 구간이 사건 주석과 겹칩니다. 미작업을 비위험으로 처리하지 않습니다.")
             self._check_ordinary(asset, lo, hi)
         if ref:
-            self._check_reference_time(asset, case, payload or {})
+            self._check_reference_span(asset, case, payload or {})
         return digest([sources, pairs, payload])
 
-    def _check_reference_time(self, asset, case, answer):
+    def _check_reference_span(self, asset, case, answer):
+        """Reject impossible readings as before. Pair eligibility is stricter."""
         ref = case["evidence"]["reference"]
         clock, second = self.clocks.get(asset), self.clocks.get(ref)
-        if not ref or not _shared_clock(clock, second):
+        if not ref or timing.clock_issue(clock, second):
             return
         _, _, left, right, sync = self.coverage[asset, ref]
         lo, hi = case["start"], case["stop"]
-        first, last = (right.at(sync(left.times[i])) for i in (lo, hi - 1))
-        span = _bounds(second, first, last + 1)
+        first, last = (sync.displayed(left, right, i) for i in (lo, hi - 1))
+        span = timing.bounds(second, first, last + 1)
         if not span:
             return
-        # Only reject definite contradictions. Matching envelopes cannot
-        # establish sub-frame synchronization or continuous visibility.
         for label, pair in (("의뢰", (lo, hi)), ("접촉 후보", answer.get("contact")),
                             ("위험 기준", answer.get("anchor"))):
-            if pair and (measured := _bounds(clock, *pair)):
+            if pair and (measured := timing.bounds(clock, *pair)):
                 require(measured[0] < span[1] and span[0] < measured[1],
                         f"표시 동기화와 공통 촬영 시계가 충돌합니다. {label} 측정 구간과 참조 시점이 겹치지 않습니다.")
         if ns := answer.get("anchor_ns"):
@@ -296,11 +295,11 @@ class View:
 
     def _check_other_view(self, asset, lo, hi, other, intervals):
         clock, second = self.clocks.get(asset), self.clocks.get(other)
-        require(other not in self.bad_clocks and _shared_clock(clock, second),
+        require(other not in self.bad_clocks and not timing.clock_issue(clock, second),
                 "같은 촬영의 다른 시점에 사건이 있습니다. 공통 촬영 시계와 노출 기준을 확인하세요.")
-        window = _bounds(clock, lo, hi)
+        window = timing.bounds(clock, lo, hi)
         for i, j in intervals:
-            mark = _bounds(second, i, j)
+            mark = timing.bounds(second, i, j)
             require(window and mark,
                     "다른 시점의 사건과 구분하려면 양쪽 구간의 처음과 마지막 촬영 시각이 필요합니다.")
             require(window[1] <= mark[0] or mark[1] <= window[0],
@@ -339,7 +338,7 @@ class View:
                     "같은 의뢰에서 제안자가 독립 판독에 참여했습니다. 다시 의뢰하세요.")
             require(self.binding(asset, data) == data["binding"], "촬영 정보·시계·영상 대응 또는 근거가 바뀌었습니다.")
             for reading in readings:
-                self._check_reference_time(asset, data, reading["answer"])
+                self._check_reference_span(asset, data, reading["answer"])
         except ValueError as exc:
             status = "stale"
             reasons.append(str(exc))
@@ -407,14 +406,31 @@ class View:
             report["status"] = "conflict"
             if not blind:
                 report["reasons"].append("같은 사건·물체·규약의 다른 의뢰와 판정 또는 기준 구간이 충돌합니다.")
+        ref = report["evidence"]["reference"]
+        if ref and report["status"] != "stale":
+            asset = report["asset"]
+            _, _, left, right, sync = self.coverage[asset, ref]
+            answer = report["decision"]
+            if not blind and answer is None and report["label"]:
+                answer = self.latest[report["label"]]["data"]
+            report["reference_time"] = timing.reference_time(
+                left, right, sync, self.clocks.get(asset), self.clocks.get(ref), report, answer)
         return report
 
-    def truth(self, asset, included):
+    def truth(self, asset, included, *, diagnostics=False):
         source = self.log.sources.get(asset)
         reviews, windows = {}, []
         for row in self.requests(asset):
             report = self.describe(row)
+            paired = report.get("reference_time")
+            if not diagnostics:
+                # Keep the private stream bytes stable for unaffected releases.
+                report.pop("reference_time", None)
             if report["status"] not in ("agreed", "adjudicated"):
+                report["decision"] = None
+            elif paired and not paired["usable"]:
+                report["reference_time_status"] = paired["status"]
+                report["reasons"].append(timing.PAIR_STATUS[paired["status"]])
                 report["decision"] = None
             elif not known_direction(report["decision"]["physical_direction"], report["protocol"]):
                 # Keep the verbatim answer in the ledger, not in an evaluation
@@ -472,8 +488,9 @@ def prepare_case(project, asset, actor, protocol, evidence, *, label=None, revis
             r = view.latest[label]
             start, stop = r["data"]["start"], r["data"]["stop"]
             excluded.update(view.actors[label])
+        clock = view.clocks.get(asset)
         data = dict(label=label, revision=revision, protocol=protocol, evidence=evidence,
-                    start=start, stop=stop, clock_id=(view.clocks.get(asset) or {}).get("clock_id"),
+                    start=start, stop=stop, clock_id=clock.get("clock_id") if isinstance(clock, dict) else None,
                     excluded=sorted(excluded))
         data["binding"] = view.binding(asset, data)
         row = view.log.append(db, asset, "case", actor, data)
@@ -493,7 +510,7 @@ def _decide(project, case_id, actor, answer, *, suggestion, adjudicate, progress
         if not suggestion and case["status"] not in (("disputed",) if adjudicate else ("pending", "single")):
             raise Conflict("독립 판독 상태가 바뀌었거나 이미 처리했습니다. 다시 확인하세요.")
         validate_answer(answer, case)
-        view._check_reference_time(case["asset"], case, answer)
+        view._check_reference_span(case["asset"], case, answer)
         ns = answer["anchor_ns"]
         if ns:
             samples = view.clocks[case["asset"]]["rows"]

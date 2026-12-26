@@ -96,11 +96,13 @@ class ReadingTests(unittest.TestCase):
 
     def click(self, action, *, yes=True):
         seen = []
+        prompts = []
 
         def respond():
             box = self.app.activeModalWidget()
             if isinstance(box, QMessageBox):
                 seen.append(box.defaultButton() == box.button(QMessageBox.No))
+                prompts.append(box.text() + box.detailedText())
                 box.button(QMessageBox.Yes if yes else QMessageBox.No).click()
 
         timer = QTimer(singleShot=True)
@@ -109,6 +111,7 @@ class ReadingTests(unittest.TestCase):
         action()
         timer.stop()
         self.assertEqual(seen, [True], self.errors)
+        return prompts[0]
 
     def test_direction_codes_guide_entry_but_never_prefill_a_judgement(self):
         self.protocol["direction_codes"] = ["북서 20°", "↙", "Zeta"]
@@ -369,6 +372,65 @@ class ReadingTests(unittest.TestCase):
         evidence = dict(self.evidence, kind="multiview", reference=ref)
         return ref, evidence
 
+    def test_submission_warns_on_a_narrow_anchor_without_revealing_another_reading(self):
+        ref, evidence = self.multiview()
+        self.capture(self.a, 0, "same")
+        self.capture(ref, 46, "same")
+        case = study.prepare_case(self.p, self.a, "의뢰자", self.protocol, evidence, start=4, stop=8)
+        self.assertTrue(case["reference_time"]["usable"])
+        study.record_reading(self.p, case["id"], "다른 판독자", dict(ANSWER, reason="공개 금지"))
+        d = self.dialog()
+        self.fill(d, "지금 판독자", "모의 판독", risk="danger", anchor_kind="closest")
+        for field in d.numbers["anchor"]:
+            field.setText("5")
+        for field, value in zip(d.numbers["anchor_ns"], ("41", "45")):
+            field.setText(value)
+        prompt = self.click(d.submit.click, yes=False)
+        self.assertIn("평가를 보류", prompt)
+        self.assertNotIn("공개 금지", prompt)
+        self.assertEqual(len(study.cases(self.p)[0]["readings"]), 1)
+        d.numbers["anchor_ns"][1].setText("47")
+        self.assertNotIn("평가를 보류", self.click(d.submit.click, yes=False))
+
+    def test_reference_time_check_uses_mapped_ordinals_and_shows_a_hold_after_agreement(self):
+        ref, evidence = self.multiview()
+        self.capture(self.a, 0, "same")
+        self.capture(ref, 50, "same")
+        self.protocol["max_pair_skew_ns"] = 16
+        case = study.prepare_case(self.p, self.a, "의뢰자", self.protocol, evidence, start=4, stop=8)
+        for actor in ("첫 사람", "둘째 사람"):
+            study.record_reading(self.p, case["id"], actor,
+                                 dict(ANSWER, outcome="clear", risk="safe", reason="모의 관측"))
+        d = self.dialog()
+        self.assertEqual(d.reference_ordinal, 0)
+        self.assertIn("주 5장 ↔ 참조 1장", d.brief.toPlainText())
+        self.assertIn("17 ns", d.brief.toPlainText())
+        self.assertIn("16 ns", d.brief.toPlainText())
+        self.assertIn("측정 불확실성", d.brief.toPlainText())
+        self.assertIn("두 판독 일치", d.results.toPlainText())
+        self.assertIn("최종 판정 보류 · 촬영 시각", d.results.toPlainText())
+
+    def test_reference_clock_and_limit_are_not_narrowed_by_the_case_selector(self):
+        ref, evidence = self.multiview()
+        epoch = 2**63
+        self.capture(self.a, epoch, "same")
+        self.capture(ref, epoch + 45, "same")
+        for start, limit in ((4, 4), (6, epoch + 1)):
+            protocol = dict(self.protocol, version=str(start), max_pair_skew_ns=limit)
+            study.prepare_case(self.p, self.a, "의뢰자", protocol, evidence, start=start, stop=start + 2)
+        d = self.dialog()
+        self.assertEqual(d.catalog.count(), 2)
+        for index in range(2):
+            d.catalog.setCurrentIndex(index)
+            status = d.case["reference_time"]
+            if d.case["start"] == 4:
+                self.assertEqual(status["status"], "uncertain")
+                self.assertEqual(status["examples"][0]["primary_ns"][0], epoch + 40)
+            else:
+                self.assertIn(f"{epoch + 1} ns", d.brief.toPlainText())
+            d._load()
+            self.assertEqual(d.case["reference_time"], status)
+
     def test_multiview_frames_and_clock_follow_primary_with_blind_context(self):
         ref, evidence = self.multiview()
         epoch = 2**60 + 1
@@ -486,6 +548,8 @@ class ReadingTests(unittest.TestCase):
                                  dict(ANSWER, outcome="clear", risk="safe", reason="이전 국소 판정"))
         d = self.dialog()
         self.assertIn("최종 판정", d.results.toPlainText())
+        self.assertIn("촬영 기록 누락", d.results.toPlainText())
+        self.assertIn("최종 판정 보류", d.results.toPlainText())
         self.p.path(ref).touch()
         d.seek(5)
         self.wait(lambda: not d.stage.isEnabled())

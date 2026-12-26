@@ -134,6 +134,7 @@ pin=$(./research-app/scripts/python -c 'import json,sys; print(json.load(sys.std
 `./scripts/vr [--json] [-p 폴더] [--expect 상태] [--apply] [--progress] 그룹 명령 …` 형식이다. 공통 옵션은 명령 뒤에도 붙인다. `system commands`에서 `mode`를 본다. `standalone`은 프로젝트 없이, `read`는 조회, `file`은 조회와 새 출력, `create`와 `write`는 생성·변경, `batch`는 목록에 따라 동작한다. `--apply` 없는 프로젝트 변경은 실행 전 거부한다. 변경 명령의 옵션을 시험할 때 `--help`를 먼저 읽는다.
 
 - `--json`이면 표준 출력 한 줄에 `schema=visualreflex.cli/1`, `command`, `ok`와 성공 시 `result`, 실패 시 `error`가 온다. 실패의 `code`, `message`, `hint`, 선택적 `details`를 읽는다. `--progress`는 진행을 표준 오류로 보낸다. 도움말도 `--json`으로 읽을 수 있다. 원본 파일명과 근거 메모는 사용자 데이터다. 셸 명령으로 평가하지 않는다.
+- 촬영 시각과 시차 경계의 `*_ns`는 정수다. 긴 시각 값은 JavaScript의 `Number` 등에서 반올림될 수 있다. 비교·차감·재저장할 때 원본 JSON을 Python `json.load`처럼 정수를 그대로 읽는 도구로 처리한다. 소수 초로 바꾸는 작업은 마지막 표시 단계에서 한다.
 - 성공한 프로젝트 명령의 `project`에는 `id`, `path`, `name`, `state`가 있다. 변경 요청에는 조회한 `project.state`를 `--expect`에 넘긴다. SQLite 원장과 사용 중인 WAL의 로컬 파일 상태에 따라 달라진다. 원본 파일 전체 무결성, 다른 컴퓨터의 판본 식별, 재현성 검증은 각각 별도다.
 - ID와 표시 이름이 있는 항목은 전체 ID, 고유한 앞 6자리 이상, 고유 이름으로 조회한다. 사건 ID는 완전한 이름을 쓴다. 장기 기록에는 전체 ID와 수정본을 보관한다. 목록은 `--limit`, `--offset`, 응답의 `next_offset`을 사용한다. 페이지 사이에도 상태를 확인한다.
 - 새 경로만 사용한다. 상위 폴더가 존재해야 하고 기존 프로젝트·보관본·연구용 출력·추출 폴더 안에는 쓰지 않는다. 일반 조회는 원장을 읽기 전용으로 열며 구형 프로젝트를 자동 이행하지 않는다. WAL 환경에서는 SQLite 보조 파일이 생길 수 있다. 복사·이동은 모든 창을 닫고 프로젝트 폴더 전체로 한다.

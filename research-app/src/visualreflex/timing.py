@@ -170,6 +170,10 @@ class Sync:
     def __call__(self, t: Fraction) -> Fraction:
         return self.scale * t + self.offset
 
+    def displayed(self, left: Timeline, right: Timeline, ordinal: int) -> int | None:
+        """Reference ordinal shown with this primary frame, without clamping."""
+        return right.at(self(left.times[ordinal]))
+
     @classmethod
     def fit(cls, pairs: Iterable[tuple[Fraction, Fraction]]) -> Sync:
         anchors = sorted(pairs)

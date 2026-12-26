@@ -5,6 +5,108 @@ from collections import Counter
 from itertools import pairwise
 
 
+PAIR_STATUS = {
+    "overlap": "모든 대응 장의 측정 범위가 겹칩니다. 허용 오차 미지정으로 동시성은 보장하지 않습니다.",
+    "within_limit": "모든 대응 장의 촬영 시각 차이 상한이 규약 이내입니다.",
+    "mismatch": "대응 장 또는 접촉·위험 기준의 촬영 시각이 맞지 않아 물리 판정을 보류합니다.",
+    "uncertain": "측정 불확실성을 포함하면 규약의 시각 차이 한도를 보장할 수 없어 물리 판정을 보류합니다.",
+    "unverified": "같은 시계·노출 기준의 대응 장별 측정이 부족해 물리 판정을 보류합니다.",
+}
+
+
+def clock_issue(primary, reference):
+    if not primary or not reference:
+        return "no_clock"
+    if primary["clock_id"] != reference["clock_id"]:
+        return "clock_id"
+    if primary["reference"] != reference["reference"]:
+        return "exposure"
+    return None
+
+
+def bounds(clock, start, stop):
+    first, last = clock["rows"][start], clock["rows"][stop - 1]
+    if first[2] == last[2] == "measured":
+        return [first[3], last[4]]
+    return None
+
+
+def critical_spans(left, right, sync, clock, second, answer):
+    """Compare event evidence on common clocks, including interframe events."""
+    critical = {}
+    for field in ("contact", "anchor"):
+        if span := answer.get(field):
+            a, b = span
+            u = sync.displayed(left, right, a)
+            v = sync.displayed(left, right, b - 1) + 1
+            primary, reference = bounds(clock, a, b), bounds(second, u, v)
+            item = critical[field] = dict(primary=[a, b], reference=[u, v], primary_ns=primary,
+                                          reference_ns=reference, overlap=None, flagged_pairs=0)
+            if primary and reference:
+                ranges = [primary, reference]
+                if field == "anchor" and answer.get("anchor_ns"):
+                    ranges.append(answer["anchor_ns"])
+                # A pair tolerance does not expand a measured event interval.
+                item["overlap"] = max(x[0] for x in ranges) < min(x[1] for x in ranges)
+    return critical
+
+
+def reference_time(left, right, sync, clock, second, case, answer):
+    """Check the displayed pairs, not the fit anchors or matching ordinals.
+
+    Half-open measured intervals give open extrema for reference - primary.
+    Without a declared limit we test compatibility only. With a limit we
+    require the entire possible difference to be within it.
+    """
+    start, stop = case["start"], case["stop"]
+    limit = case["protocol"].get("max_pair_skew_ns")
+    issue = clock_issue(clock, second)
+    result = dict(status="unverified", usable=False, clock_issue=issue, max_pair_skew_ns=limit,
+                  pairs=stop - start, measured_pairs=0, max_abs_delta_ns=None, worst_pair=None,
+                  issues={}, examples=[], critical={})
+    if issue:
+        return result
+    # Never select examples from a hidden annotation or another reader's answer.
+    critical = result["critical"] = critical_spans(left, right, sync, clock, second, answer or {})
+    bound = limit if limit is not None else 0
+    counts = Counter()
+    for i in range(start, stop):
+        j = sync.displayed(left, right, i)
+        a, b = clock["rows"][i], second["rows"][j]
+        delta = problem = None
+        if a[2] == b[2] == "measured":
+            result["measured_pairs"] += 1
+            delta = difference(b[3:5], a[3:5])
+            upper = max(-delta[0], delta[1])
+            if result["max_abs_delta_ns"] is None or upper > result["max_abs_delta_ns"]:
+                result.update(max_abs_delta_ns=upper, worst_pair=[i, j])
+            if delta[0] >= bound or delta[1] <= -bound:
+                problem = "mismatch"
+            elif limit is not None and upper > limit:
+                problem = "uncertain"
+        else:
+            problem = "missing" if "missing" in (a[2], b[2]) else "unknown"
+        if problem:
+            counts[problem] += 1
+            for item in critical.values():
+                if item["primary"][0] <= i < item["primary"][1]:
+                    item["flagged_pairs"] += 1
+            if len(result["examples"]) < 3:
+                result["examples"].append(dict(primary=i, reference=j, issue=problem, delta_ns=delta,
+                                               primary_status=a[2], reference_status=b[2],
+                                               primary_ns=a[3:5], reference_ns=b[3:5]))
+    result["issues"] = dict(counts)
+    if counts["mismatch"] or any(item["overlap"] is False for item in critical.values()):
+        result["status"] = "mismatch"
+    elif counts["missing"] or counts["unknown"]:
+        result["status"] = "unverified"
+    elif counts["uncertain"]:
+        result["status"] = "uncertain"
+    else:
+        result.update(status="overlap" if limit is None else "within_limit", usable=True)
+    return result
+
+
 def clock_report(index, clock):
     timeline = index.timeline
     lo = hi = None
@@ -93,11 +195,7 @@ def segments(rows, clocks):
         if clock:
             key = clock["clock_id"], clock["reference"]
             stamps = clock["rows"]
-            first = next((r for r in stamps if r[2] == "measured"), None)
-            if first is None:
-                # Leave malformed tables to validate_capture's diagnostic.
-                yield part
-                continue
+            first = next(r for r in stamps if r[2] == "measured")
             final = next(r for r in reversed(stamps) if r[2] == "measured")
             old = measured.get(key)
             if old and start >= old[0] and (first[3] <= old[1][3] or first[4] <= old[1][4]):

@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout, QWidget,
 )
 
-from .. import study
+from .. import fitness_time, study
 from ..capture import REFERENCE, STATUS, validate_capture
 from ..labels import OUTCOMES, RISKS
 from ..media import check_files, file_identity
@@ -124,11 +124,34 @@ def _section(title, fields):
     return f'<h3 style="color:{ACCENT}">{escape(title)}</h3>{body}'
 
 
+def _pair_summary(case):
+    check = case.get("reference_time")
+    if not check:
+        return ""
+    limit = check["max_pair_skew_ns"]
+    fields = {"판정": fitness_time.PAIR_STATUS[check["status"]],
+              "규약상 허용 시차": "미지정" if limit is None else f"{limit} ns",
+              "공통 시계 측정": f'{check["measured_pairs"]}/{check["pairs"]}쌍'}
+    if problem := check["clock_issue"]:
+        fields["확인 필요"] = {"no_clock": "촬영 기록 누락", "clock_id": "시계 ID 불일치",
+                             "exposure": "노출 기준 불일치"}[problem]
+    if pair := check["worst_pair"]:
+        fields["시차 상한 최대"] = f'{check["max_abs_delta_ns"]} ns · 주 {pair[0]+1}장 ↔ 참조 {pair[1]+1}장'
+    if check["examples"]:
+        fields["보류 예시"] = ", ".join(f'주 {p["primary"]+1}장 ↔ 참조 {p["reference"]+1}장' for p in check["examples"])
+    for k, item in check["critical"].items():
+        label = "접촉 후보" if k == "contact" else "위험 기준"
+        match = {True: "범위 중첩", False: "시각 불일치", None: "미측정"}[item["overlap"]]
+        a, b = item["reference"]
+        fields[label] = f'참조 {a+1}~{b}장 · {match} · 보류 {item["flagged_pairs"]}쌍'
+    return _section("대응 장 촬영 시각", fields)
+
+
 def _brief(case, queried):
     p, e = case["protocol"], case["evidence"]
     notice = ("<p>일반 관측도 위험·접촉·판단 불가를 그대로 기록하세요.</p>"
               if case["kind"] == "ordinary" else "")
-    return (notice + _section(f'{p["name"]} · {p["version"]}', {
+    return (notice + _pair_summary(case) + _section(f'{p["name"]} · {p["version"]}', {
         "보호 대상": p["target"], "판정 범위": p["scope"], "위험 규칙": p["risk_rule"],
         "근접 규칙": p["near_rule"], "기준 시점": p["anchor_rule"], "좌표축": p["axes"],
         "방향 코드" if "direction_codes" in p else "기본 집계 표기": " · ".join(p.get("direction_codes", BASE_DIRECTIONS)),
@@ -152,7 +175,9 @@ def _results(case):
         text += _section("서로 다른 판단 · 1 ↔ 2", diff)
     if case["decision"]:
         name = "판독 결과 · 보류" if case["status"] in ("conflict", "stale") else "최종 판정"
-        text += _section(name, _fields(case["decision"], case["protocol"]))
+        if not case.get("reference_time", {}).get("usable", True):
+            name = "최종 판정 보류 · 촬영 시각"
+        text += _pair_summary(case) + _section(name, _fields(case["decision"], case["protocol"]))
     for n, entry in enumerate(entries, 1):
         role = "조정" if entry["adjudicate"] else f"판독 {n}"
         text += _section(f'{role} · {entry["actor"]}', _fields(entry["answer"], case["protocol"]))
@@ -322,6 +347,9 @@ class StudyDialog(QDialog):
         key = self.case["id"] if self.case else None
         with QSignalBlocker(self.catalog):
             self.catalog.clear()
+            # Keep exact clock values in Python. QVariant cannot represent
+            # arbitrary ns epochs or tolerances stored in a nested dict.
+            self._cases = {}
             try:
                 self.queried = datetime.now().astimezone().isoformat(timespec="seconds")
                 items = study.cases(self.project, asset=self.asset, blind=True)
@@ -332,15 +360,16 @@ class StudyDialog(QDialog):
                 return
             for c in sorted(items, key=lambda v: v["status"] not in ("pending", "single")):
                 kind = "일반 관측" if c["kind"] == "ordinary" else "사건"
+                self._cases[c["id"]] = c
                 self.catalog.addItem(f'{c["id"][:12]}   ·   {kind}   ·   {c["start"] + 1}~{c["stop"]}장'
-                                     f'   ·   {_STATE[c["status"]]}', c)
+                                     f'   ·   {_STATE[c["status"]]}', c["id"])
                 if c["id"] == key:
                     self.catalog.setCurrentIndex(self.catalog.count() - 1)
-        self._open(self.catalog.currentData())
+        self._open(self._cases.get(self.catalog.currentData()))
 
     def _switch(self, index):
         if self._discard():
-            self._open(self.catalog.itemData(index))
+            self._open(self._cases.get(self.catalog.itemData(index)))
         elif self.case:
             with QSignalBlocker(self.catalog):
                 self.catalog.setCurrentIndex(self.last)
@@ -438,7 +467,7 @@ class StudyDialog(QDialog):
             raise ValueError("참조 시점의 표시 시간 대응을 확인하세요.")
         sync = Sync.fit((left.times[x], right.times[y]) for x, y in pairs)
         a, b = self.case["start"], self.case["stop"]
-        if right.at(sync(left.times[a])) is None or right.at(sync(left.times[b - 1])) is None:
+        if sync.displayed(left, right, a) is None or sync.displayed(left, right, b - 1) is None:
             raise ValueError("의뢰 구간 전체에 참조 시점의 대응 장이 필요합니다.")
         self.reference_capture = self._capture(asset, index)
         self.stamp[path] = file_identity(path)
@@ -515,7 +544,7 @@ class StudyDialog(QDialog):
         self.primary_rgb = self.reference_rgb = self.reference_ordinal = None
         if self.reference:
             index, path, sync = self.reference
-            self.reference_ordinal = index.timeline.at(sync(self.index.timeline.times[ordinal]))
+            self.reference_ordinal = sync.displayed(self.index.timeline, index.timeline, ordinal)
             if self.reference_ordinal is not None:
                 self.reference_worker.request(self.token, path, index, self.reference_ordinal)
             else:
@@ -629,6 +658,19 @@ class StudyDialog(QDialog):
         validate_answer(values, self.case)
         return values
 
+    def _timing_warning(self, answer):
+        # Use only the current reader's input. The blind case has no critical spans.
+        paired = self.case.get("reference_time")
+        if paired and not paired["usable"]:
+            return "촬영 시각 대조 보류 · 판독 기록만 보존됩니다."
+        if paired:
+            index, _, sync = self.reference
+            spans = fitness_time.critical_spans(self.index.timeline, index.timeline, sync, self.capture,
+                                               self.reference_capture, answer)
+            if any(item["overlap"] is False for item in spans.values()):
+                return "접촉·위험 기준이 대응 장의 촬영 시각과 맞지 않아 평가를 보류합니다."
+        return ""
+
     def _submit(self):
         if not self.submit.isEnabled():
             return
@@ -643,6 +685,8 @@ class StudyDialog(QDialog):
         box = QMessageBox(QMessageBox.Question, self.submit.text(), "", QMessageBox.Yes | QMessageBox.No, self)
         box.setTextFormat(Qt.PlainText)
         summary = {"판독자": actor, **_fields(answer, case["protocol"])}
+        if warning := self._timing_warning(answer):
+            summary["주의"] = warning
         lines = [f"{k}  {v}" for k, v in summary.items()]
         if any(len(v) > 54 or "\n" in v for v in lines):
             box.setDetailedText("\n".join(lines))

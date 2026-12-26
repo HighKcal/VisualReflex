@@ -32,11 +32,11 @@ def register(add):
     p.add_argument("--stop", type=int, help="일반 구간 원본 끝 (제외)")
     p.add_argument("--evidence-file", help="외부 계측 등 근거 원본. 내용 지문만 원장에 기록")
     _data(p)
-    p = add("study cases", "판독 진행 상황과 불일치·근거 변경 확인", cases,
+    p = add("study cases", "판독 진행 상황과 불일치·촬영 시각·근거 변경 확인", cases,
             example="-p DIR study cases --status disputed")
     p.add_argument("--video")
     p.add_argument("--status", choices=tuple(study_log.STATUS))
-    p.add_argument("--details", action="store_true", help="독립 판독자와 각 답까지 표시 · 비공개")
+    p.add_argument("--details", action="store_true", help="독립 판독자와 각 답, 대응 장별 촬영 시차의 요약과 예시 · 비공개")
     pagination(p)
     p = add("study history", "촬영·의뢰·제안·독립 판독·사용 기록을 최신순으로 조회", history,
             example="-p DIR study history --kind use")
@@ -92,7 +92,8 @@ def template(ctx, args):
                   scope="판정 기준은 연구자가 정의합니다. 순번은 0 시작, 끝 제외, 시간은 같은 촬영 시계의 정수 ns입니다.")
     if args.kind == "case":
         result["optional_protocol"] = dict(
-            direction_codes="실공간 방향 코드 문자열 배열. 미상은 목록에서 빼고 판독할 때 빈 문자열로 남깁니다.")
+            direction_codes="실공간 방향 코드 문자열 배열. 미상은 목록에서 빼고 판독할 때 빈 문자열로 남깁니다.",
+            max_pair_skew_ns="두 카메라의 대응 장에 허용할 최대 시차(0 이상 정수 ns). 생략하면 측정 범위 중첩만 검사합니다.")
         result["default_direction_codes"] = study_log.BASE_DIRECTIONS
     return result
 
@@ -170,9 +171,11 @@ def cases(ctx, args):
     for r in result["items"]:
         r["direction_recognized"] = (study_log.known_direction(r["decision"]["physical_direction"], r["protocol"])
                                      if r["decision"] is not None else None)
+        r["reference_time_status"] = r.get("reference_time", {}).get("status")
     if not args.details:
         result["items"] = [dict((k, r[k]) for k in ("id", "asset", "kind", "label", "revision", "start", "stop",
-                                                     "status", "reasons", "protocol_sha256", "direction_recognized"))
+                                                     "status", "reasons", "protocol_sha256", "direction_recognized",
+                                                     "reference_time_status"))
                            for r in result["items"]]
     return dict(result, counts_before_status=counts,
                 scope="판독·조정은 Studio의 Shift+A에서 사람만 진행합니다. 기존 승인과 별도입니다.")

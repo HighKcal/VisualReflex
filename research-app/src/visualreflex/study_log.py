@@ -142,9 +142,12 @@ def validate_source(value):
 
 
 def validate_protocol(protocol):
-    _keys(protocol, PROTOCOL, "판정 규약", optional=("direction_codes",))
+    _keys(protocol, PROTOCOL, "판정 규약", optional=("direction_codes", "max_pair_skew_ns"))
     if "direction_codes" in protocol:
         _direction_codes(protocol["direction_codes"])
+    if "max_pair_skew_ns" in protocol:
+        limit = protocol["max_pair_skew_ns"]
+        require(type(limit) is int and limit >= 0, "max_pair_skew_ns는 두 시점 사이에 허용할 0 이상 정수 ns입니다.")
     for k in PROTOCOL:
         v = protocol[k]
         if k in ("name", "version", "target"):

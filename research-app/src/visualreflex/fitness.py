@@ -207,19 +207,31 @@ def _relationships(view, inputs, assignment, checks, distinct_backgrounds):
     return counts, segments, invalid_times
 
 
-def _window(report, clock, checks, invalid_times):
-    start, stop = report["start"], report["stop"]
-    valid = report["decision"] is not None
-    span = timing.measured_span(clock, start, stop) if valid and report["asset"] not in invalid_times else None
-    if not valid:
-        checks.note("ordinary_pending", "판독이 끝나지 않았거나 보류한 일반 구간은 분모에서 제외합니다.",
-                    dict(case=report["id"], reasons=report["reasons"]))
-    elif not span or span[0] <= 0:
-        checks.note("ordinary_time", "미측정·중복·시계 역전 또는 시간 하한 문제로 분모를 확인할 수 없습니다.",
-                    report["id"], blocks=("false_alarm",))
-    return dict(case=report["id"], asset=report["asset"], interval=[start, stop],
-                status=report["status"], clock_id=report["clock_id"], confirmed=valid,
-                observed_ns=span if span and span[0] > 0 else None)
+def _reference(report, record, checks, tasks):
+    if not report or "reference_time" not in report:
+        return
+    paired = record["reference_time"] = report["reference_time"]
+    status = paired["status"]
+    if status != "within_limit":
+        checks.note("reference_time_" + status, timing.PAIR_STATUS[status],
+                    dict(case=report["id"], clock_issue=paired["clock_issue"], issues=paired["issues"],
+                         worst_pair=paired["worst_pair"], max_abs_delta_ns=paired["max_abs_delta_ns"]),
+                    blocks=() if paired["usable"] else tasks)
+
+
+def _time_windows(windows, clocks, invalid, assignment, profiles, checks):
+    """Accumulate observation time only after validating all sources and their ordering."""
+    for window in windows:
+        if not window["confirmed"]:
+            continue
+        asset = window["asset"]
+        span = timing.measured_span(clocks.get(asset), *window["interval"]) if asset not in invalid else None
+        if span and span[0] > 0:
+            window["observed_ns"] = span
+            profiles[assignment[asset]]["ordinary"]["timed_windows"] += 1
+        else:
+            checks.note("ordinary_time", "미측정·중복·시계 역전 또는 시간 하한 문제로 분모를 확인할 수 없습니다.",
+                        window["case"], blocks=("false_alarm",))
 
 
 def _lead(report, timeline, clock, checks, criteria):
@@ -240,7 +252,7 @@ def _lead(report, timeline, clock, checks, criteria):
     return lead
 
 
-def _scan(db, selection, view, current, included, inputs, assignment, checks, criteria, details, invalid, progress):
+def _scan(db, selection, view, current, included, inputs, assignment, checks, criteria, details, progress):
     frozen = isinstance(selection, dict)
     samples = {r["asset"]: r["samples"] for r in selection["tables"]["frame_index"]} if frozen else None
     edges = selection["tables"]["parents"] if frozen else db.execute("SELECT * FROM parents")
@@ -284,7 +296,7 @@ def _scan(db, selection, view, current, included, inputs, assignment, checks, cr
         row["clock"]["variable_sources"] += int(times["variable_pts"])
         details["sources"].append(dict(asset=key, split=split, availability=availability, **times))
 
-        truth = view.truth(key, included)
+        truth = view.truth(key, included, diagnostics=True)
         for window in truth["windows"]:
             row["ordinary"][window["status"]] += 1
             if criteria["measurement_only"] and window["decision"] and window["evidence"]["kind"] != "measurement":
@@ -293,13 +305,17 @@ def _scan(db, selection, view, current, included, inputs, assignment, checks, cr
             if window["id"] in view.ordinary_alerts(key):
                 checks.note("ordinary_event", "일반 판독에 접촉·위험·근접 신호가 있습니다. 사건 누락을 확인하세요.",
                             window["id"], blocks=SEQUENCE)
-            record = _window(window, clock, checks, invalid)
+            record = dict(case=window["id"], asset=key, interval=[window["start"], window["stop"]],
+                          status=window["status"], clock_id=window["clock_id"],
+                          confirmed=window["decision"] is not None, observed_ns=None)
+            _reference(window, record, checks, ("false_alarm",))
             details["windows"].append(record)
             if record["confirmed"]:
                 protocols.add(window["protocol_sha256"])
                 row["ordinary"]["confirmed_frames"] += window["stop"] - window["start"]
-                if record["observed_ns"]:
-                    row["ordinary"]["timed_windows"] += 1
+            else:
+                checks.note("ordinary_pending", "판독이 끝나지 않았거나 보류한 일반 구간은 분모에서 제외합니다.",
+                            dict(case=window["id"], reasons=window["reasons"]))
         for item in truth["events"]:
             label = item["label"]
             data = view.latest[label]["data"]
@@ -316,8 +332,10 @@ def _scan(db, selection, view, current, included, inputs, assignment, checks, cr
                           protocol=report["protocol_sha256"] if report else None,
                           risk=item["risk"], outcome=item["outcome"], interval=item["interval"])
             details["events"].append(record)
+            _reference(report, record, checks, EVENT)
             if not report or not report["decision"]:
-                checks.note("review_" + status, "독립 판독·조정이 필요한 승인 주석입니다.", label, blocks=EVENT)
+                if status not in ("agreed", "adjudicated"):
+                    checks.note("review_" + status, "독립 판독·조정이 필요한 승인 주석입니다.", label, blocks=EVENT)
                 continue
             ref = report["evidence"]["reference"]
             if ref and any(assets[ref]["rights"] not in permitted for assets in (view.assets, current.assets)):
@@ -380,9 +398,11 @@ def _by_split(stats, profiles, criteria, checks, related):
             if not known[field]:
                 tasks = ("contact",) if field in ("hit", "clear") else (
                     ("risk", "early") if field == "danger" else ("risk",))
-                checks.note("unconfirmed_" + field, "이 분할에 독립 판독을 마친 해당 사건이 없습니다.", s, blocks=tasks)
+                checks.note("unconfirmed_" + field, "이 분할에서 평가에 반영할 수 있는 해당 판정이 없습니다. "
+                            "판독 상태와 근거·시각 보류 사유를 확인하세요.", s, blocks=tasks)
         if not known["physical_direction"]:
-            checks.note("no_direction", "실공간 방향 판독이 없습니다.", s, blocks=("physical_direction",))
+            checks.note("no_direction", "이 분할에서 평가에 반영할 수 있는 실공간 방향이 없습니다.", s,
+                        blocks=("physical_direction",))
         if not row["ordinary"]["timed_windows"]:
             checks.note("no_ordinary_time", "별도로 판독하고 시간을 측정한 일반 관측 구간이 없습니다.", s,
                         blocks=("false_alarm",))
@@ -446,13 +466,14 @@ def fitness(project, selection, *, min_groups=None, min_events=None, min_before_
             for key in sorted(inputs):
                 if digest(view.truth(key, included)) != digest(live.truth(key, included)):
                     checks.note("changed_evidence", "고정한 입력의 조사 근거가 변경되었습니다.", key, blocks=PHYSICAL)
+        profiles, rules = _scan(db, selection, view, current, included, inputs, assignment, checks, criteria,
+                                details, progress)
         connections, details["segments"], invalid = _relationships(view, inputs, assignment, checks, distinct_backgrounds)
+        _time_windows(details["windows"], view.clocks, invalid, assignment, profiles, checks)
         details["cross_check"] = cross_check
         groups = _related(db, current, selection, live.log, checks, cross_check or {})
         details["use"], related = _reuse(live.log, groups, assignment, inputs, checks)
         connections["independent_groups"] = related
-        profiles, rules = _scan(db, selection, view, current, included, inputs, assignment, checks, criteria,
-                                details, invalid, progress)
         unresolved = Counter(r["state"] if not r["stale"] else "stale" for k, r in view.latest.items()
                              if r["asset"] in inputs and k not in included and r["state"] != "withdrawn")
         if unresolved:

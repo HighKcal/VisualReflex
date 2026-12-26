@@ -310,7 +310,7 @@ def _reference_warnings(current, included, ctx):
             continue
         left, right = timeline(a), timeline(ref)
         sync = Sync.fit((left.times[i], right.times[j]) for i, j in anchors)
-        if not any(right.at(sync(left.times[i])) is not None for i in candidates):
+        if not any(sync.displayed(left, right, i) is not None for i in candidates):
             outside.add(r.label.event)
     for events, reason in [(outside, "첫 접촉 후보가 동기화한 참조 영상의 표시 범위 밖입니다."),
                            (unaligned, "별도 근거 영상과의 표시 기준점이 없습니다.")]:

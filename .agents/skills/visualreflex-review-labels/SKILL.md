@@ -24,7 +24,7 @@ description: VisualReflex의 사건·충돌 위험 라벨을 검색하고 초안
 ## 독립 판독과 근거
 
 - `study cases`로 사건·일반 구간의 미판독, 1인, 불일치, 근거 변경, 기존 승인과의 충돌을 나눈다. `study history --case ID`는 비공개다. 기존 승인·다른 답·제안을 독립 판독자에게 미리 보여 주지 않는다.
-- 촬영과 판단 규칙이 합의된 경우만 [의뢰 양식](../../../research-app/docs/STUDY.md)을 채운다. 같은 촬영의 발췌·시점은 같은 촬영 묶음에 둔다. 실제 개입·비접촉 위험과 기준 시각, 측정 불확실성을 확인하고 `study evidence CASE FILE`로 외부 근거를 대조한다. `direction_recognized`는 표기만 검사한다. 실공간 방향은 규약의 `direction_codes`와 축, 실제 근거를 대조한다. 불명확하면 방향을 비우고 사유를 쓴다. 없는 수치나 규칙을 임의로 정하지 않는다.
+- 촬영과 판단 규칙이 합의된 경우만 [의뢰 양식](../../../research-app/docs/STUDY.md)을 채운다. 같은 촬영의 발췌·시점은 같은 촬영 묶음에 둔다. 실제 개입·비접촉 위험과 기준 시각, 측정 불확실성을 확인하고 `study evidence CASE FILE`로 외부 근거를 대조한다. `direction_recognized`는 표기만 검사한다. 실공간 방향은 규약의 `direction_codes`와 축, 실제 근거를 대조한다. 불명확하면 방향을 비우고 사유를 쓴다. 복수 시점은 `reference_time_status`와 `--details`의 `reference_time.critical`을 대조한다. `agreed`여도 시간 근거로 보류될 수 있다. 시각 비교에는 ns 정수를 보존하는 파서를 쓴다. `max_pair_skew_ns` 등 없는 수치나 규칙을 임의로 정하지 않는다.
 - 요청받은 제안은 `study suggest CASE --data FILE --actor Codex --apply`로 남긴다. 사람의 독립 판독과 조정을 대행하지 않는다. 철회가 요청되면 사유와 기존 이력을 보존한다.
 
 ## 초안과 이력
