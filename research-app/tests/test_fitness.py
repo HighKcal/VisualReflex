@@ -272,6 +272,43 @@ class FitnessTests(Workspace):
         self.assertIn("prior_use", report["questions"]["risk"]["blocked_by"])
         self.assertEqual(report["details"]["use"][0]["affected_splits"], ["test"])
 
+    def test_recheck_free_text_on_plan_release_and_restore_without_changing_the_ledger(self):
+        words = ["판정 불가", "판독 불가", "측정 불가", "미측정", "불확실", "북서 20°"]
+        for i, text in enumerate(words):
+            self.event(i, direction=text)
+        preview = plan(self.p, STREAM)
+        live = fitness(self.p, preview)
+        key = freeze(self.p, "before", preview)
+        frozen = snapshot(self.p, key)
+        saved = digest(frozen)
+        archive = self.root / "test.vrset"
+        export_bundle(self.p, key, archive)
+        restored = restore_bundle(archive, self.root / "copy")
+        for r in (live, fitness(self.p, frozen), fitness(restored, snapshot(restored, key), measurement_only=True)):
+            train = r["profiles"]["train"]
+            self.assertFalse(train["physical_direction"])
+            self.assertEqual(train["confirmed_events"]["physical_direction"], 0)
+            self.assertEqual(train["confirmed_events"]["hit"], len(words))
+            self.assertEqual(r["findings"]["missing_direction"]["count"], len(words))
+            self.assertFalse(r["questions"]["physical_direction"]["meets_checks"])
+            self.assertTrue(r["questions"]["early"]["meets_checks"])
+        self.assertEqual(saved, digest(frozen))
+        self.assertCountEqual([r["decision"]["physical_direction"] for r in study.cases(restored)], words)
+
+    def test_declared_codes_and_legacy_spelling_use_stable_direction_bins(self):
+        for i, word in enumerate(("+x", "+X", "＋Ｘ")):
+            self.event(i, direction=word)
+        r = fitness(self.p, plan(self.p, STREAM))
+        self.assertEqual(r["profiles"]["train"]["physical_direction"], {"+X": 3})
+        self.assertIn("one_physical_direction", r["findings"])
+        self.assertTrue(r["questions"]["physical_direction"]["meets_checks"])
+        protocol = dict(PROTOCOL, version="2", direction_codes=["북서 20°", "↙"])
+        for i, code in enumerate(protocol["direction_codes"], 3):
+            self.event(i, direction=code, protocol=protocol)
+        r = fitness(self.p, plan(self.p, STREAM))
+        self.assertEqual(r["profiles"]["train"]["physical_direction"], {"+X": 3, "북서 20°": 1, "↙": 1})
+        self.assertIn("mixed_protocols", r["questions"]["physical_direction"]["blocked_by"])
+
     def test_unknown_direction_or_session_does_not_confirm_an_independent_measurement(self):
         for i, value in enumerate(("UNKNOWN", "판단 불가", "미상", "")):
             self.event(i, direction=value)

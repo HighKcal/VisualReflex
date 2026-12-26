@@ -11,8 +11,8 @@ from .labels import _Context, _current, identity
 from .media import EDIT_TAG, Index, check_files, quiet
 from .project import Conflict, unpack
 from .timing import Sync
-from .study_log import (Ledger, actor_key, answers_match, known_direction, load, participant, require, validate_answer,
-                        validate_evidence, validate_protocol, validate_source)
+from .study_log import (Ledger, actor_key, answers_match, direction_claim, known_direction, load, participant,
+                        require, validate_answer, validate_evidence, validate_protocol, validate_source)
 
 
 def register_source(project, asset, actor, source, *, previous=None):
@@ -366,7 +366,7 @@ class View:
             saved = self.latest[label]["data"]
             event = (identity(saved["event"]), identity(saved["subject"]), report["protocol_sha256"])
             for field in ("outcome", "risk", "passage", "physical_direction", "anchor_kind"):
-                if field == "physical_direction" and not known_direction(answer[field]):
+                if field == "physical_direction" and not direction_claim(answer[field]):
                     continue
                 if answer[field] not in ("", "unknown"):
                     values[event, field][key] = identity(answer[field])
@@ -416,6 +416,10 @@ class View:
             report = self.describe(row)
             if report["status"] not in ("agreed", "adjudicated"):
                 report["decision"] = None
+            elif not known_direction(report["decision"]["physical_direction"], report["protocol"]):
+                # Keep the verbatim answer in the ledger, not in an evaluation
+                # field where arbitrary free text could become a new class.
+                report["decision"] = dict(report["decision"], physical_direction="")
             # The private evaluation material omits personal names and individual votes.
             report.pop("readings")
             if report["label"] is None:

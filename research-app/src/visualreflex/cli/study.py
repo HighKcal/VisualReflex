@@ -21,7 +21,8 @@ def register(add):
     p.add_argument("--previous", help="갱신할 때 직전 촬영 정보 ID")
     _data(p)
     p = add("study prepare", "승인 주석 또는 사건 없는 일반 구간의 독립 판독 의뢰", prepare,
-            mode="write", example="-p DIR study prepare VIDEO --label ID --rev 3 --data case.json --actor operator --apply")
+            mode="write", description="study template case의 선택 규약을 확인하세요. 규약 내용이 바뀌면 새 판본을 지정합니다.",
+            example="-p DIR study prepare VIDEO --label ID --rev 3 --data case.json --actor operator --apply")
     p.add_argument("video")
     group = p.add_mutually_exclusive_group(required=True)
     group.add_argument("--label", help="승인된 사건 주석")
@@ -87,8 +88,13 @@ def template(ctx, args):
     if args.out:
         with new_output(ctx.output(args.out)) as handle:
             handle.write(dumps(form) + "\n")
-    return dict(kind=args.kind, template=form, out=args.out,
-                scope="판정 기준은 연구자가 정의합니다. 순번은 0 시작, 끝 제외, 시간은 같은 촬영 시계의 정수 ns입니다.")
+    result = dict(kind=args.kind, template=form, out=args.out,
+                  scope="판정 기준은 연구자가 정의합니다. 순번은 0 시작, 끝 제외, 시간은 같은 촬영 시계의 정수 ns입니다.")
+    if args.kind == "case":
+        result["optional_protocol"] = dict(
+            direction_codes="실공간 방향 코드 문자열 배열. 미상은 목록에서 빼고 판독할 때 빈 문자열로 남깁니다.")
+        result["default_direction_codes"] = study_log.BASE_DIRECTIONS
+    return result
 
 
 def _log(ctx):
@@ -161,9 +167,12 @@ def cases(ctx, args):
     if args.status:
         rows = [r for r in rows if r["status"] == args.status]
     result = page(rows, args)
+    for r in result["items"]:
+        r["direction_recognized"] = (study_log.known_direction(r["decision"]["physical_direction"], r["protocol"])
+                                     if r["decision"] is not None else None)
     if not args.details:
         result["items"] = [dict((k, r[k]) for k in ("id", "asset", "kind", "label", "revision", "start", "stop",
-                                                     "status", "reasons", "protocol_sha256"))
+                                                     "status", "reasons", "protocol_sha256", "direction_recognized"))
                            for r in result["items"]]
     return dict(result, counts_before_status=counts,
                 scope="판독·조정은 Studio의 Shift+A에서 사람만 진행합니다. 기존 승인과 별도입니다.")

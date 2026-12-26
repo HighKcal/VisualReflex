@@ -16,7 +16,7 @@ from .releases import review_export
 from .series import motion_quality
 from .split import SPLITS, connected_components
 from .study import View, camera
-from .study_log import known_direction
+from .study_log import direction_code
 
 PHYSICAL = ("contact", "risk", "early", "false_alarm", "physical_direction")
 SEQUENCE = ("early", "false_alarm")
@@ -339,11 +339,13 @@ def _scan(db, selection, view, current, included, inputs, assignment, checks, cr
                                 label, blocks=tasks)
                 else:
                     events[split][answer[field]].add(event)
-            if known_direction(answer["physical_direction"]):
-                row["physical_direction"][answer["physical_direction"]] += 1
+            code = record["physical_direction"] = direction_code(answer["physical_direction"], report["protocol"])
+            if code is not None:
+                row["physical_direction"][code] += 1
                 events[split]["physical_direction"].add(event)
             else:
-                checks.note("missing_direction", "화면상 동작과 별도로 실공간 접근 방향 근거가 필요합니다.",
+                checks.note("missing_direction", "실공간 방향이 비어 있거나 인정된 방향 표기가 아닙니다. "
+                            "판독 원문과 규약의 방향 코드·좌표축을 확인하세요.",
                             label, blocks=("physical_direction",))
             if answer["risk"] == "danger":
                 record["lead"] = _lead(report, video.timeline, clock, checks, criteria)

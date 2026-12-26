@@ -29,9 +29,9 @@ def require(condition, message):
         raise ValueError(message)
 
 
-def _keys(value, fields, label):
+def _keys(value, fields, label, *, optional=()):
     require(type(value) is dict, f"{label} 항목은 JSON 객체여야 합니다.")
-    missing, extra = set(fields) - value.keys(), value.keys() - set(fields)
+    missing, extra = set(fields) - value.keys(), value.keys() - set(fields) - set(optional)
     if missing or extra:
         raise ValueError(f"{label} 필드를 확인하세요. 누락 {sorted(missing)} · 초과 {sorted(extra)}")
 
@@ -50,12 +50,74 @@ def participant(text):
     return " ".join(unicodedata.normalize("NFKC", text).casefold().split())
 
 
-def known_direction(value):
-    """Leave direction vocabularies to protocols, but never count explicit abstentions."""
+# Legacy forms allowed arbitrary prose. Only recognize a whole direction
+# token, never extract a guess from a sentence or from the axes description.
+BASE_DIRECTIONS = (
+    "왼쪽", "오른쪽", "좌", "우", "좌측", "우측", "앞", "뒤", "위", "아래", "정면", "전방", "후방", "상방", "하방",
+    "left", "right", "front", "back", "up", "down", "+X", "-X", "+Y", "-Y", "+Z", "-Z",
+)
+_BASE_CODES = {participant(code): code for code in BASE_DIRECTIONS}
+
+
+def direction_code(value, protocol=None):
+    """Return the statistical category without editing the stored reading."""
+    if not isinstance(value, str) or not value:
+        return None
+    if protocol and "direction_codes" in protocol:
+        return value if value in protocol["direction_codes"] and _code_key(value) else None
+    return _BASE_CODES.get(participant(value).replace("−", "-"))
+
+
+def known_direction(value, protocol=None):
+    return direction_code(value, protocol) is not None
+
+
+def direction_claim(value):
+    """Preserve 0.2.0's conservative cross-case conflict holds on free text.
+
+    A reported string can disagree with another reading without being a
+    usable measurement. Dropping the disagreement could promote hit or risk.
+    """
     return participant(value).replace(" ", "") not in {
         "", "unknown", "미상", "판단불가", "판단불가능", "미확인", "알수없음", "불명",
         "미정", "없음", "해당없음", "n/a", "none", "uncertain", "undetermined", "?", "-",
     }
+
+
+# Reject obvious missing-data codes even in a user-supplied vocabulary.
+# This is an input safeguard. Recognition always requires positive membership.
+_ABSTENTION = re.compile(
+    r"미(상|정|확|측정|판|관측|작업|지정|입력|기록|수집|결정|분류|결측)|불가|불명|불확|모름|없음|보류|실패|결측|"
+    r"unknown|uncertain|undetermined|indeterminate|unmeasured|unavailable|unsure|"
+    r"unobserved|unreadable|inconclusive|ambiguous|missing|abstain|nodirection|nodata|"
+    r"not(measured|known|applicable|available|determined|sure|observed|recorded|assessed|visible)"
+)
+_GLYPHS = str.maketrans("−‐‑‒–—", "------", " \ufe0e\ufe0f")
+
+
+def _code_key(code):
+    """Comparison only. Never rewrite a protocol's axis, sign or stored answer."""
+    key = participant(code).translate(_GLYPHS)
+    if (not direction_claim(key) or re.search(r"[?\u115f\u1160\u2800]", key)
+            or re.match(r"(?:n[./-]?a|null|none|unk|tbd)(?:\W|$)", key)):
+        return None
+    compact = re.sub(r"[\W_]", "", key)
+    if _ABSTENTION.search(compact):
+        return None
+    if not compact and not any("ARROW" in unicodedata.name(c, "") for c in key):
+        return None
+    return key
+
+
+def _direction_codes(codes):
+    require(type(codes) is list and codes, "direction_codes에는 유효한 방향 코드만 배열로 지정하세요.")
+    seen = set()
+    for code in codes:
+        _name(code, "방향 코드")
+        key = _code_key(code)
+        require(key, "미상·판단 불가 표기는 방향 코드에서 빼고 판독할 때 방향을 비워 두세요.")
+        require(key not in seen, "방향 코드가 중복됩니다. 대소문자·띄어쓰기와 부호를 확인하세요.")
+        seen.add(key)
 
 
 def _hex(value, length=32):
@@ -79,8 +141,11 @@ def validate_source(value):
 
 
 def validate_protocol(protocol):
-    _keys(protocol, PROTOCOL, "판정 규약")
-    for k, v in protocol.items():
+    _keys(protocol, PROTOCOL, "판정 규약", optional=("direction_codes",))
+    if "direction_codes" in protocol:
+        _direction_codes(protocol["direction_codes"])
+    for k in PROTOCOL:
+        v = protocol[k]
         if k in ("name", "version", "target"):
             _name(v, k)
         else:
@@ -111,6 +176,9 @@ def validate_answer(answer, case):
     _name(answer["physical_direction"], "물리적 접근 방향", optional=True)
     require(not answer["physical_direction"] or kind in ("measurement", "multiview", "simulation"),
             "물리적 접근 방향에는 계측·복수 시점·모의 조건과 좌표계가 필요합니다.")
+    if answer["physical_direction"] and "direction_codes" in case["protocol"]:
+        require(known_direction(answer["physical_direction"], case["protocol"]),
+                "규약에 등록한 방향 코드를 그대로 쓰세요. 미상이면 방향을 비우고 사유를 적으세요.")
     require(kind != "none" or outcome == risk == "unknown", "근거가 없으면 접촉·위험은 판단 불가입니다.")
     require(passage == "unknown" or outcome == "clear" and kind in ("measurement", "multiview", "simulation"),
             "근접·원거리 통과에는 비접촉 및 계측·복수 시점·모의 근거가 필요합니다.")

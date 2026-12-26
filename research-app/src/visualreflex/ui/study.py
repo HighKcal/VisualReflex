@@ -5,9 +5,9 @@ from datetime import datetime
 from fractions import Fraction
 from html import escape
 
-from PySide6.QtCore import QSignalBlocker, Qt, QTimer
+from PySide6.QtCore import QSignalBlocker, QStringListModel, Qt, QTimer
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QDialog, QFormLayout, QGridLayout, QLineEdit, QMessageBox,
+    QCheckBox, QComboBox, QCompleter, QDialog, QFormLayout, QGridLayout, QLineEdit, QMessageBox,
     QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy, QTabWidget, QTextBrowser,
     QVBoxLayout, QWidget,
 )
@@ -17,7 +17,7 @@ from ..capture import REFERENCE, STATUS, validate_capture
 from ..labels import OUTCOMES, RISKS
 from ..media import check_files, file_identity
 from ..project import Conflict, IntegrityError, Project
-from ..study_log import validate_answer
+from ..study_log import BASE_DIRECTIONS, known_direction, validate_answer
 from ..timing import Sync, clock
 from .compare import _Position
 from .controls import FrameView
@@ -101,12 +101,14 @@ class _CaptureReadout(QPushButton):
         box.deleteLater()
 
 
-def _fields(answer):
+def _fields(answer, protocol):
     values = {name: options[answer[k]] for k, (name, options) in _CHOICES.items()}
     first = answer["first_seen"]
     ns = answer["anchor_ns"]
     direction = answer["physical_direction"]
     values["실제 방향"] = f"“{direction}”" if direction else "미상"
+    if direction and not known_direction(direction, protocol):
+        values["실제 방향"] += " · 방향 집계 제외"
     values["첫 가시"] = "미상" if first is None else f"{first + 1}장  ·  순번 {first}"
     for k, name in (("contact", "첫 접촉"), ("anchor", "위험 기준 장")):
         values[name] = _interval(*answer[k]) if answer[k] else "미상"
@@ -129,6 +131,7 @@ def _brief(case, queried):
     return (notice + _section(f'{p["name"]} · {p["version"]}', {
         "보호 대상": p["target"], "판정 범위": p["scope"], "위험 규칙": p["risk_rule"],
         "근접 규칙": p["near_rule"], "기준 시점": p["anchor_rule"], "좌표축": p["axes"],
+        "방향 코드" if "direction_codes" in p else "기본 집계 표기": " · ".join(p.get("direction_codes", BASE_DIRECTIONS)),
     }) + _section(_EVIDENCE[e["kind"]], {
         "자료 ID": e["source"], "방법": e["method"], "불확실성": e["uncertainty"],
         "참조 영상 ID": e["reference"] or "없음", "자료 SHA-256": e["sha256"] or "없음",
@@ -143,16 +146,16 @@ def _results(case):
     text = _section(_STATE[case["status"]], {"검수 사유": " · ".join(case["reasons"]) or "—"})
     if len(entries) < 2:
         return text + "<p>두 판독을 마치기 전에는 답을 표시하지 않습니다.</p>"
-    left, right = (_fields(r["answer"]) for r in entries[:2])
+    left, right = (_fields(r["answer"], case["protocol"]) for r in entries[:2])
     diff = {k: f"{left[k]} ↔ {right[k]}" for k in left if k != "사유" and left[k] != right[k]}
     if diff:
         text += _section("서로 다른 판단 · 1 ↔ 2", diff)
     if case["decision"]:
         name = "판독 결과 · 보류" if case["status"] in ("conflict", "stale") else "최종 판정"
-        text += _section(name, _fields(case["decision"]))
+        text += _section(name, _fields(case["decision"], case["protocol"]))
     for n, entry in enumerate(entries, 1):
         role = "조정" if entry["adjudicate"] else f"판독 {n}"
-        text += _section(f'{role} · {entry["actor"]}', _fields(entry["answer"]))
+        text += _section(f'{role} · {entry["actor"]}', _fields(entry["answer"], case["protocol"]))
     return text + "<p>이름과 직접 판독 여부는 본인 진술입니다. 일치나 조정은 물리적 사실의 증명이나 주석 승인이 아닙니다.</p>"
 
 
@@ -266,7 +269,9 @@ class StudyDialog(QDialog):
                 combo.addItem(text, value)
             combo.currentIndexChanged.connect(self._conditions)
             form.addRow(name, combo)
-        self.direction = QLineEdit(placeholderText="복수 시점·계측·모의 근거만")
+        self.direction = QLineEdit(placeholderText="미상이면 비우고 사유에 기록")
+        self.codes = QStringListModel(self.direction)
+        self.direction.setCompleter(QCompleter(self.codes, self.direction))
         form.addRow("실제 방향", self.direction)
         form.addRow(label("장 번호는 1부터 양끝 포함 · 미상이면 공란", "muted"))
         self.numbers = {}
@@ -364,6 +369,11 @@ class StudyDialog(QDialog):
         # setText also drops the undo histories before the next reader starts.
         self.actor.setText("")
         self.direction.setText("")
+        # The completion model keeps its own prefix across independent readers.
+        completer = self.direction.completer()
+        completer.popup().hide()
+        completer.setCompletionPrefix("")
+        self.codes.setStringList(case["protocol"].get("direction_codes", []) if case else [])
         self.reason.setPlainText("")
         self.confirm.setChecked(False)
         self.confirm.setEnabled(True)
@@ -632,7 +642,7 @@ class StudyDialog(QDialog):
             return
         box = QMessageBox(QMessageBox.Question, self.submit.text(), "", QMessageBox.Yes | QMessageBox.No, self)
         box.setTextFormat(Qt.PlainText)
-        summary = {"판독자": actor, **_fields(answer)}
+        summary = {"판독자": actor, **_fields(answer, case["protocol"])}
         lines = [f"{k}  {v}" for k, v in summary.items()]
         if any(len(v) > 54 or "\n" in v for v in lines):
             box.setDetailedText("\n".join(lines))

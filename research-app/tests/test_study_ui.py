@@ -110,6 +110,32 @@ class ReadingTests(unittest.TestCase):
         timer.stop()
         self.assertEqual(seen, [True], self.errors)
 
+    def test_direction_codes_guide_entry_but_never_prefill_a_judgement(self):
+        self.protocol["direction_codes"] = ["북서 20°", "↙", "Zeta"]
+        self.prepare()
+        d = self.dialog()
+        self.assertIn("북서 20° · ↙", d.brief.toPlainText())
+        self.assertEqual(d.direction.completer().model().stringList(), self.protocol["direction_codes"])
+        self.fill(d)
+        self.assertEqual(d._answer()["physical_direction"], "")
+        d.direction.setText("미측정")
+        with self.assertRaisesRegex(ValueError, "방향 코드"):
+            d._answer()
+        d.direction.setText("↙")
+        self.assertEqual(d._answer()["physical_direction"], "↙")
+        d.direction.clear()
+        d.direction.setFocus()
+        QTest.keyClicks(d.direction, "Zeta")
+        completer = d.direction.completer()
+        self.assertEqual(completer.completionPrefix(), "Zeta")
+        completer.popup().hide()
+        self.click(d.submit.click)
+        self.wait(lambda: d.ready)
+        self.assertFalse(d.direction.text() or d.results.toPlainText())
+        self.assertEqual(completer.completionPrefix(), "")
+        self.assertEqual(completer.completionCount(), 3)
+        self.assertFalse(completer.popup().isVisible())
+
     def test_empty_refresh_small_window_original_navigation_and_one_based_marks(self):
         d = self.dialog(empty=True, asset=self.a)
         self.assertFalse(d.submit.isEnabled() or d.stage.isEnabled())

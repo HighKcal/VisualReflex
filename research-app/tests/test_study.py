@@ -38,6 +38,55 @@ def near_case(case):
 
 
 class StudyTests(Workspace):
+    def test_unspecified_direction_is_never_inferred_from_prose_or_the_axes_description(self):
+        unknown = ("", "판정 불가", "판독 불가", "측정 불가", "미측정", "불확실", "미 상", "측 정 불 가",
+                   "방향 미상", "판단불가(가림)", "모름", "＋Ｘ？", "미확인", "ｎ／ａ", "UNKNOWN (occluded)",
+                   "not measured", "unavailable", "왼쪽으로 보이나 불확실", "미작업", "—",
+                   "판독 실패", "판정 보류", "N/A (occluded)", "UNSURE", "no direction", "not observed",
+                   "미입력", "미기록", "결측", "\u3164", "\u1160\u1160", "\u2800")
+        for text in unknown:
+            with self.subTest(text=text):
+                self.assertFalse(study_log.known_direction(text))
+                self.assertFalse(study_log.known_direction(text, {"direction_codes": [text]}))
+                with self.assertRaises(ValueError):
+                    study_log.validate_protocol(dict(PROTOCOL, direction_codes=["A", text]))
+        self.assertFalse(study_log.known_direction("북서 20°", dict(PROTOCOL, axes="북서 20°")))
+        for bad in ([], 1, True, None, {"A": 1}, "+X", ["+"], ["-X", "−x"], ["+X", "＋Ｘ"], ["A", 1],
+                    ["↙", "↙\ufe0f"], ["+X", "+ X"], ["A-1", "A‐1"]):
+            with self.subTest(codes=bad), self.assertRaises(ValueError):
+                study_log.validate_protocol(dict(PROTOCOL, direction_codes=bad))
+
+    def test_signed_custom_axes_are_bound_to_the_protocol_and_replayed(self):
+        a = self.original(0)
+        recorded(self.p, a)
+        codes = ["북서 20°", "↙", "A-1", "A+1", "⬅", "➡", "⟶"]
+        protocol = dict(PROTOCOL, direction_codes=codes)
+        case = study.prepare_case(self.p, a, "op", protocol, EVIDENCE, start=0, stop=4)
+        self.assertEqual(case["protocol_sha256"], digest(protocol))
+        with self.assertRaisesRegex(ValueError, "새 판본"):
+            study.prepare_case(self.p, a, "op", dict(protocol, direction_codes=["+X"]), EVIDENCE, start=4, stop=8)
+        for code in codes:
+            self.assertTrue(study_log.known_direction(code, protocol))
+            study_log.validate_answer(dict(SAFE, physical_direction=code), case)
+        for invalid in ("A1", "a+1", "왼쪽", "판독 불가"):
+            with self.subTest(code=invalid), self.assertRaisesRegex(ValueError, "방향 코드"):
+                study.suggest(self.p, case["id"], "AI", dict(SAFE, physical_direction=invalid))
+        study.suggest(self.p, case["id"], "AI", SAFE)
+        for actor in ("A", "B"):
+            study.record_reading(self.p, case["id"], actor, dict(SAFE, physical_direction="북서 20°"))
+        self.assertEqual(study.cases(self.p)[0]["decision"]["physical_direction"], "북서 20°")
+        self.assertEqual(verify_project(self.p)["assets"], 1)
+
+    def test_direction_filter_never_promotes_old_conflicting_physical_readings(self):
+        for i, direction in enumerate(("+X", "판정 불가")):
+            a = self.original(i)
+            recorded(self.p, a, dict(SOURCE, camera=str(i)))
+            label = self.approved(a, "E", outcome="clear", contact=None)
+            case = study.prepare_case(self.p, a, "op", PROTOCOL, EVIDENCE, label=label.id, revision=label.rev)
+            for actor in ("A", "B"):
+                study.record_reading(self.p, case["id"], actor, dict(NEAR, physical_direction=direction))
+        self.assertEqual([r["status"] for r in study.cases(self.p)], ["conflict", "conflict"])
+
     def test_noncontact_danger_is_not_a_collision_and_an_agent_is_not_a_reader(self):
         a, r, key = near_case(self)
         study.suggest(self.p, key, "agent", NEAR)
@@ -298,6 +347,24 @@ class StudyTests(Workspace):
 
 
 class StudyCliTests(CliCase):
+    def test_cli_lists_codes_and_keeps_unresolved_adjudication_verbatim(self):
+        form = self.cli("study", "template", "case")["result"]
+        self.assertIn("direction_codes", form["optional_protocol"])
+        self.assertIn("우", form["default_direction_codes"])
+        a, _, key = near_case(self)
+        for i, answer in enumerate(("판독 불가", "측정 불가", "미측정")):
+            row = study.record_reading(self.p, key, str(i), dict(NEAR, physical_direction=answer), adjudicate=i == 2)
+            self.assertEqual(row["status"], ["single", "disputed", "adjudicated"][i])
+        brief = self.cli("study", "cases")["result"]["items"][0]
+        self.assertIs(brief["direction_recognized"], False)
+        self.assertNotIn("decision", brief)
+        detail = self.cli("study", "cases", "--details")["result"]["items"][0]
+        self.assertEqual(detail["decision"]["physical_direction"], "미측정")
+        value = snapshot(self.p, freeze(self.p, "trial", plan(self.p, Policy(task="stream"))))
+        truth = study.stream_truth(value, a)["events"][0]["review"]
+        self.assertEqual(truth["decision"], dict(NEAR, physical_direction=""))
+        self.assertEqual(study.cases(self.p)[0]["decision"], detail["decision"])
+
     def test_templates_prepare_suggest_and_measurement_recheck(self):
         a = self.original(1)
         self.p.update(a, origin="recording")
