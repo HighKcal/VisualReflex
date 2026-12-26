@@ -1,6 +1,6 @@
 """Local 1080p processing check. No downloads, training, annotations or Qt windows.
 
-PYTHONPATH=src .venv/bin/python -B scripts/check_full_hd.py
+./scripts/python scripts/check_full_hd.py
 Uses the existing system GStreamer reference script in a separate process.
 """
 from collections import Counter
@@ -25,7 +25,7 @@ import av
 import cv2
 import numpy as np
 
-from check import ROOT, git, snapshot
+from check import APP, ROOT, git, snapshot
 from visualreflex.edit import Recipe
 from visualreflex.effects import Look
 from visualreflex.media import Cancelled, Reader, file_hash
@@ -35,7 +35,7 @@ from visualreflex.render import render, reproduce
 SOURCE = ROOT / "data/real/Bobcat_(Lynx_rufus).webm"
 DIGEST = "9ba87be0eed5ac0b97cb31a222734919526e2ea4c78669939f57000490718390"
 OUTPUT = ROOT / "artifacts/qa/full-hd"
-REFERENCE = ROOT / "scripts/reference_decode.py"
+REFERENCE = APP / "scripts/reference_decode.py"
 SEED = 20261226
 WIDTH, HEIGHT, COUNT = 1920, 1080, 520
 START, STOP = 240, 270
@@ -57,8 +57,8 @@ def sources():
     # Pin the processing path, including the deferred label hook on publication.
     files = ["pyproject.toml", "uv.lock", "scripts/check.py", "scripts/check_full_hd.py",
              "scripts/reference_decode.py"]
-    files += [p.relative_to(ROOT).as_posix() for p in sorted((ROOT / "src/visualreflex").glob("*.py"))]
-    return {f: (ROOT / f).read_bytes() for f in files}
+    files += [p.relative_to(APP).as_posix() for p in sorted((APP / "src/visualreflex").glob("*.py"))]
+    return {f: (APP / f).read_bytes() for f in files}
 
 
 def hardware():
@@ -329,7 +329,7 @@ def main():
         for name, data in files.items():
             archive.writestr(name, data)
     result = dict(run=run.name, source=SOURCE.name, sha256=DIGEST, seed=SEED, hardware=hardware(),
-                  command="PYTHONPATH=src .venv/bin/python -B scripts/check_full_hd.py",
+                  command="./scripts/python scripts/check_full_hd.py",
                   source_sha256=snapshot(files), commit=git("rev-parse", "HEAD"),
                   git=git("--no-optional-locks", "status", "--short", "--branch", "-uall"),
                   initial=memory(), load_initial=os.getloadavg(), measurements={}, passed=False)

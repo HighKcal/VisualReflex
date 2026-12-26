@@ -6,7 +6,7 @@ import unittest
 
 from visualreflex.cli.main import catalogue
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 SKILLS = ROOT / ".agents" / "skills"
 
 

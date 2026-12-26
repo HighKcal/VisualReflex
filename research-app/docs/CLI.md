@@ -111,10 +111,10 @@ cat "$work/check.json"
 변경 대상과 자원이 맞을 때만 같은 검사 결과로 실행한다. 명령에 지정한 외부 파일의 내용은 검사 지문에 포함되지 않는다. 새 계획을 만드는 경우 원본·경로·시드·조건과 외부 입력 지문도 같이 남긴다.
 
 ```sh
-token=$(.venv/bin/python -c 'import json,sys; print(json.load(sys.stdin)["result"]["confirmation"])' < "$work/check.json")
+token=$(./research-app/scripts/python -c 'import json,sys; print(json.load(sys.stdin)["result"]["confirmation"])' < "$work/check.json")
 "$vr" -p "$p" --json batch run "$work/tasks.json" --out "$work/run" --confirm "$token" --apply --summary > "$work/result.json"
 cat "$work/result.json"
-pin=$(.venv/bin/python -c 'import json,sys; print(json.load(sys.stdin)["result"]["latest_sha256"])' < "$work/result.json")
+pin=$(./research-app/scripts/python -c 'import json,sys; print(json.load(sys.stdin)["result"]["latest_sha256"])' < "$work/result.json")
 "$vr" -p "$p" --json batch verify "$work/run" --sha256 "$pin" --summary
 ```
 

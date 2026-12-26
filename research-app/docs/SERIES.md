@@ -59,10 +59,8 @@
 
 ## 모의 재검증
 
-다음 명령을 저장소 루트에서 실행한다. 합성한 VFR 영상과 빈 배경으로 키보드 조작, 높이 변경, 저장 실패와 취소, 목록 복구, 직접 계산한 물체·배경 순번과 출력 시각, 재개봉과 편집 재현을 확인한다.
+다음 명령을 `research-app`에서 실행한다. 합성한 VFR 영상과 빈 배경으로 키보드 조작, 높이 변경, 저장 실패와 취소, 목록 복구, 직접 계산한 물체·배경 순번과 출력 시각, 재개봉과 편집 재현을 확인한다.
 
 ```sh
-mkdir -p artifacts/qa/series-author/config
-XDG_CONFIG_HOME="$PWD/artifacts/qa/series-author/config" QT_QPA_PLATFORM=offscreen PYTHONPATH=src:tests \
-  .venv/bin/python -B -W error -m unittest -v test_series test_variations test_motion_editor test_editor_recovery test_motion test_projection
+./scripts/python scripts/check.py
 ```

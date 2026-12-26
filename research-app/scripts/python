@@ -1,0 +1,14 @@
+#!/bin/sh
+# Keep the caller's working directory and use only this checkout's interpreter.
+set -eu
+app=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
+python="$app/.venv/bin/python"
+if [ ! -x "$python" ] && [ -f "$app/../AGENTS.md" ]; then
+    python="$app/../.venv/bin/python"
+fi
+if [ ! -x "$python" ]; then
+    printf '%s\n' "VisualReflex 전용 환경이 없습니다. research-app/README.md의 환경 설정을 확인하세요." >&2
+    exit 1
+fi
+export PYTHONPATH="$app/src"
+exec "$python" -B "$@"

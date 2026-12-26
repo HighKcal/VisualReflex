@@ -51,5 +51,5 @@ Studio 자료는 사건과 보호 대상 입력란을 비워 둔다. 같은 사�
 ## 재현 확인
 
 ```bash
-PYTHONPATH=src .venv/bin/python -B -m unittest discover -s tests -p 'test_coco.py' -v
+./scripts/python -m unittest discover -s tests -p 'test_coco.py' -v
 ```

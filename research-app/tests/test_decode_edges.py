@@ -14,7 +14,7 @@ from support import movie, sample
 from visualreflex import media
 
 
-RECORDINGS = Path(__file__).resolve().parents[1] / "data" / "real"
+RECORDINGS = Path(__file__).resolve().parents[2] / "data" / "real"
 SKYBALL = RECORDINGS / "Skyballslowmotion.ogv"
 THROWING = RECORDINGS / "Throwing-slowmotion-man2013.ogv"
 

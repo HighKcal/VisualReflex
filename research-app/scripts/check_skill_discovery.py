@@ -7,7 +7,8 @@ import signal
 import subprocess
 from tempfile import TemporaryDirectory
 
-ROOT = Path(__file__).resolve().parents[1]
+APP = Path(__file__).resolve().parents[1]
+ROOT = APP.parent
 
 
 def call(server, method, params, ident=None):
@@ -36,7 +37,7 @@ def probe(executable, home):
     env = {"HOME": str(home), "CODEX_HOME": str(home / ".codex"), "PATH": "/usr/bin:/bin",
            "LANG": "C.UTF-8", "TMPDIR": str(home / "tmp"), "XDG_CONFIG_HOME": str(home / "config")}
     command = ["unshare", "--user", "--map-root-user", "--net", executable, "app-server", "--stdio"]
-    dirs = [str(ROOT), str(ROOT / "src" / "visualreflex"), str(home)]
+    dirs = [str(ROOT), str(APP), str(APP / "src" / "visualreflex"), str(home)]
     before = signal.signal(signal.SIGALRM, limit)
     try:
         with subprocess.Popen(command, cwd=ROOT, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -60,11 +61,11 @@ def probe(executable, home):
     for row in result["data"]:
         cwd = row["cwd"]
         active = {s["name"]: s for s in row["skills"] if s["name"].startswith("visualreflex-")}
-        wanted = expected if cwd in dirs[:2] else {}
+        wanted = expected if cwd in dirs[:-1] else {}
         valid = (active.keys() == wanted.keys() and not row.get("errors")
                  and all(Path(active[k]["path"]).resolve() == p and active[k]["enabled"] and
                          active[k]["scope"] == "repo" and active[k]["description"] for k, p in wanted.items()))
-        checks.append(dict(cwd=cwd if cwd in dirs[:2] else "outside", skills=sorted(active),
+        checks.append(dict(cwd=cwd if cwd in dirs[:-1] else "outside", skills=sorted(active),
                            errors=row.get("errors", []), ok=valid))
     passed = (bool(expected) and sorted(r["cwd"] for r in result["data"]) == sorted(dirs)
               and all(r["ok"] for r in checks))

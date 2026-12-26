@@ -80,5 +80,5 @@ v='모의 01 · 접촉과 반사'
 관련 회귀는 다음과 같이 실행한다. 시트로 표시 위치·시각 대응과 기록 내용을 확인할 수 있다. 실제 접촉과 미탐 성능을 검증하려면 추가 근거가 필요하다.
 
 ```sh
-PYTHONPATH=src:tests .venv/bin/python -B -W error -m unittest test_cli_review test_frames test_timing test_trace -v
+./research-app/scripts/python -W error -m unittest discover -s research-app/tests -p test_cli_review.py -v
 ```

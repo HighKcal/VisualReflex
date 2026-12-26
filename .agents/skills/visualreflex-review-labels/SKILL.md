@@ -5,7 +5,7 @@ description: VisualReflex의 사건·충돌 위험 라벨을 검색하고 초안
 
 # 사건 근거와 라벨 검수
 
-저장소 루트에서 `./scripts/vr -p "$P" --json`으로 실행한다. P는 대상 프로젝트 폴더다. 검토 요청은 조회와 프로젝트 밖의 새 근거 자료 생성으로 처리한다. 변경 요청이 있을 때만 허용된 단계에 `--apply`를 붙인다. 검토 자료와 사용자 영상은 로컬에 둔다.
+저장소 루트 또는 research-app에서 `./scripts/vr -p "$P" --json`으로 실행한다. P는 대상 프로젝트 폴더다. 검토 요청은 조회와 프로젝트 밖의 새 근거 자료 생성으로 처리한다. 변경 요청이 있을 때만 허용된 단계에 `--apply`를 붙인다. 검토 자료와 사용자 영상은 로컬에 둔다.
 
 ## 검토할 대상을 좁힌다
 
@@ -25,4 +25,4 @@ description: VisualReflex의 사건·충돌 위험 라벨을 검색하고 초안
 
 `./scripts/vr label options`의 JSON 필드를 참고한다. `label draft VIDEO --data FILE --actor Codex --apply`에서 실제 에이전트 이름과 근거를 기록한다. `frame track`의 출처가 일치하는 제안은 동일 구간에서 `--track FILE`로 연결한다. 실사에서 판정 근거가 없거나 물체를 합성했다면 접촉·위험을 판단 불가로 유지한다. 추적 유사도는 정답 신뢰도가 아니다.
 
-수정 전 현재 판본을 확인한다. `label revise LABEL --rev N --reason "근거" --data PATCH --actor Codex --apply`에서 track은 전체를 교체한다. 충돌하면 최신 이력을 다시 읽고 근거를 대조한다. 제출은 별도 검수 대기 전환이다. 최종 승인과 승인본 변경은 Studio 검수자에게 남긴다. CSV·JSONL·COCO 반입은 [CLI 안내](../../../docs/CLI.md)에 따라 출처 연결과 분할 영향까지 검사한다.
+수정 전 현재 판본을 확인한다. `label revise LABEL --rev N --reason "근거" --data PATCH --actor Codex --apply`에서 track은 전체를 교체한다. 충돌하면 최신 이력을 다시 읽고 근거를 대조한다. 제출은 별도 검수 대기 전환이다. 최종 승인과 승인본 변경은 Studio 검수자에게 남긴다. CSV·JSONL·COCO 반입은 [CLI 안내](../../../research-app/docs/CLI.md)에 따라 출처 연결과 분할 영향까지 검사한다.

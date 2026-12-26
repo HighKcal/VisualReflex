@@ -2,10 +2,10 @@
 
 시작 화면의 **모의 예제 만들기**를 누르고 새 프로젝트 이름과 상위 폴더를 고른다. 공과 공간은 로컬에서 직접 그린다. 영상과 라벨은 모두 연습용이며, 위험의 기준과 자동 검수는 이 예제에만 적용한다. 실사, 실제 계측, 사람의 검수 이력은 없다.
 
-터미널에서도 저장소 루트에서 다음과 같이 만들 수 있다. 상위 폴더가 있어야 하며 마지막 경로는 새 이름이어야 한다.
+터미널에서도 `research-app`에서 다음과 같이 만들 수 있다. 상위 폴더가 있어야 하며 마지막 경로는 새 이름이어야 한다.
 
 ```sh
-.venv/bin/python -B scripts/make_demo.py "$HOME/VisualReflex-연습.vrstudio"
+./scripts/python scripts/make_demo.py "$HOME/VisualReflex-연습.vrstudio"
 ./scripts/studio "$HOME/VisualReflex-연습.vrstudio"
 ```
 
@@ -43,5 +43,5 @@
 장면, 색상과 결과가 함께 바뀌며 독립 사건 수도 적다. 이 자료로 실사 정확도나 안전성, 일반화 성능을 평가할 수 없다. 생성과 내보내기, 원본·편집본 재검증, 보관본 복원 시험은 다음 명령으로 실행한다.
 
 ```sh
-PYTHONPATH=src .venv/bin/python -B -m unittest discover -s tests -p test_demo.py -v
+./scripts/python -m unittest discover -s tests -p test_demo.py -v
 ```

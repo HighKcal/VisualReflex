@@ -68,8 +68,8 @@
 
 ## 확인 방법과 한계
 
-저장소 루트에서 아래 명령으로 임시 프로젝트의 주석 회귀 검사를 실행한다.
+`research-app`에서 아래 명령으로 임시 프로젝트의 주석 회귀 검사를 실행한다.
 
 ~~~sh
-QT_QPA_PLATFORM=offscreen PYTHONPATH=src timeout 45 .venv/bin/python -B -m unittest discover -s tests -p test_annotation_ui.py -v
+QT_QPA_PLATFORM=offscreen timeout 45 ./scripts/python -m unittest discover -s tests -p test_annotation_ui.py -v
 ~~~

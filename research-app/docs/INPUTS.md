@@ -2,12 +2,12 @@
 
 Studio의 **B → 고정 판본 · 내보내기 → 연구용 내보내기**에서 만든 폴더와 그 판본이 있는 `.vrstudio` 프로젝트가 필요하다. 원래 프로젝트나 같은 판본을 [로컬 보관본에서 복원한 프로젝트](DATASETS.md#4-고정하고-복원하기)를 지정한다. 사용권과 사건 연결의 최신 상태가 반영된 프로젝트를 사용한다.
 
-저장소 루트에서 경로 두 개와 읽을 분할을 지정한다. 마지막 인수는 `train`, `val`, `test` 중 하나다.
+`research-app`에서 경로 두 개와 읽을 분할을 지정한다. 마지막 인수는 `train`, `val`, `test` 중 하나다.
 
 ```sh
 project="$HOME/내 촬영.vrstudio"
 research="$HOME/내 연구 자료"
-.venv/bin/python -B scripts/read_samples.py "$project" "$research" --split train
+./scripts/python scripts/read_samples.py "$project" "$research" --split train
 ```
 
 프로젝트를 읽기 전용으로 열고 `dataset.json`의 ID와 지문을 프로젝트의 고정 판본과 대조한다. 다른 분할을 포함해 전체 출력의 PNG 화소, 파일 지문, 장별 시각, 사건표와 COCO를 검증한 뒤 현재의 사용권·승인·근거·분할 조건을 확인한다. 관리 원본 파일은 Studio의 **전체 무결성 검사**에서 별도로 대조할 수 있다. 사용이 보류된 판본과 변경된 출력은 오류로 끝난다. 검증을 통과하면 선택한 분할의 배열 형식과 읽은 장 수를 표시한다. 빈 분할은 0장으로 표시한다.
@@ -19,7 +19,7 @@ research="$HOME/내 연구 자료"
 아래 예제는 첫 표본을 확인한다. 전체를 순회할 때는 마지막 `break`를 뺀다. 연구 입력에는 `rgb` 배열만 전달한다. 사건 ID, 경로, 파일명, 시각, 판정, 주석과 촬영 정보는 별도의 관측 기록으로 다룬다.
 
 ```sh
-.venv/bin/python -B - "$project" "$research" <<'PY'
+./scripts/python - "$project" "$research" <<'PY'
 from fractions import Fraction
 from pathlib import Path
 import sys
@@ -51,8 +51,8 @@ PY
 
 ```sh
 demo_root=$(mktemp -d)
-.venv/bin/python -B scripts/make_demo.py "$demo_root/연습.vrstudio"
-PYTHONPATH=src .venv/bin/python -B - "$demo_root" <<'PY'
+./scripts/python scripts/make_demo.py "$demo_root/연습.vrstudio"
+./scripts/python - "$demo_root" <<'PY'
 from pathlib import Path
 import sys
 
@@ -64,11 +64,11 @@ root = Path(sys.argv[1])
 project = Project(root / "연습.vrstudio", read_only=True)
 export_research(project, versions(project)[0]["id"], root / "research")
 PY
-.venv/bin/python -B scripts/read_samples.py "$demo_root/연습.vrstudio" "$demo_root/research" --split train
+./scripts/python scripts/read_samples.py "$demo_root/연습.vrstudio" "$demo_root/research" --split train
 ```
 
 연습 결과는 좌표·시각·화소의 대응과 자료 형식을 확인하는 데 쓴다. 실사에서는 별도로 촬영 시계와 판정 근거를 확인한다.
 
 ```sh
-.venv/bin/python -B -m unittest discover -s tests -p test_read_samples.py -v
+./scripts/python -m unittest discover -s tests -p test_read_samples.py -v
 ```

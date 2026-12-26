@@ -1,9 +1,4 @@
 #!/bin/sh
 set -eu
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
-if [ ! -x "$root/.venv/bin/python" ]; then
-    printf '%s\n' "VisualReflex 전용 환경이 없습니다. README.md의 환경 준비 절차를 확인하세요." >&2
-    exit 1
-fi
-export PYTHONPATH="$root/src"
-exec "$root/.venv/bin/python" -P -m visualreflex "$@"
+exec "$root/research-app/scripts/$(basename -- "$0")" "$@"

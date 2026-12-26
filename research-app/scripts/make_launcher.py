@@ -1,12 +1,12 @@
 """Generate an Ubuntu desktop entry inside this checkout. No desktop settings are modified."""
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 
 
 def entry(root):
     executable = root / "scripts/studio"
-    icon = root / "src/visualreflex/ui/icons/studio.svg"
+    icon = root / "research-app/src/visualreflex/ui/icons/studio.svg"
     if not executable.is_file() or not icon.is_file():
         raise FileNotFoundError("Studio의 실행 파일과 아이콘을 확인하세요.")
     if not str(root).isprintable():

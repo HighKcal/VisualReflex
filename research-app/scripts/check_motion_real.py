@@ -1,6 +1,6 @@
 """Local display-coordinate checks for one specific slow-motion throwing clip.
 
-Run from the checkout with PYTHONPATH=src .venv/bin/python -B scripts/check_motion_real.py
+Run from the checkout with ./scripts/python scripts/check_motion_real.py
 Only the yellow object is edited. This does not measure or label physical motion.
 """
 from datetime import datetime, timezone
@@ -21,7 +21,8 @@ from visualreflex.project import Project
 from visualreflex.registration import match_plate
 from visualreflex.render import render
 
-ROOT = Path(__file__).resolve().parents[1]
+APP = Path(__file__).resolve().parents[1]
+ROOT = APP.parent
 SOURCE = ROOT / "data/real/Throwing-slowmotion-man2013.ogv"
 DIGEST = "36407d7edaa0c2b8fc8c1072a033674a8a5d71aad636c60f9b6c07b433abf89d"
 QA = ROOT / "artifacts/qa"
@@ -313,7 +314,7 @@ def main():
         observed = {i: interpolate(KEYS, i, timeline.times) for i in SPAN}
         centers = {i: centroid(frames[i]) for i in SPAN}
         paths = [Path(__file__).resolve()]
-        paths += [ROOT / "src/visualreflex" / f"{n}.py" for n in
+        paths += [APP / "src/visualreflex" / f"{n}.py" for n in
                   ("media", "timing", "motion", "registration", "edit", "effects", "render", "project")]
         report = dict(input=SOURCE.name, sha256=DIGEST, media=index.meta, frames=len(timeline),
                       python=platform.python_version(), cv2=cv2.__version__, numpy=np.__version__,

@@ -57,5 +57,5 @@ validate_capture(project.asset(asset), project.index(asset), data)
 [회귀 테스트](../tests/test_capture.py)는 임시 VFR 영상과 모의 센서표로 정수 정밀도, PTS 이상, 잘못된 표, 승인·해제, 재열기, 합성·재표본 참조를 검사한다. 실제 센서 시계나 보정 정확도를 검증한 실험은 포함하지 않는다.
 
 ```sh
-QT_QPA_PLATFORM=offscreen PYTHONPATH=src .venv/bin/python -B -m unittest discover -s tests -p test_capture.py -v
+QT_QPA_PLATFORM=offscreen ./scripts/python -m unittest discover -s tests -p test_capture.py -v
 ```

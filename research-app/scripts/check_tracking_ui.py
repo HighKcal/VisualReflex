@@ -1,6 +1,6 @@
 """Drive the real Studio widgets with QTest. Only file chooser paths are mocked.
 
-QT_QPA_PLATFORM=offscreen PYTHONPATH=src .venv/bin/python -B scripts/check_tracking_ui.py
+QT_QPA_PLATFORM=offscreen ./scripts/python scripts/check_tracking_ui.py
 The approved throwing clip stays local. No labels or physical judgements.
 """
 from dataclasses import asdict
@@ -31,7 +31,7 @@ from PySide6.QtWidgets import (
 
 from check import git, snapshot
 from check_motion_real import (
-    DIGEST, GUARD, H, KEYS, PLATE, ROOT, SOURCE, SPAN, START, STOP, W,
+    APP, DIGEST, GUARD, H, KEYS, PLATE, ROOT, SOURCE, SPAN, START, STOP, W,
     centroid, check, stats, yellow,
 )
 from visualreflex.media import file_hash
@@ -44,9 +44,9 @@ from visualreflex.ui.window import Studio
 
 
 def sources():
-    paths = [ROOT / name for name in ("pyproject.toml", "uv.lock", "scripts/check.py",
+    paths = [APP / name for name in ("pyproject.toml", "uv.lock", "scripts/check.py",
                                       "scripts/check_motion_real.py", "scripts/check_tracking_ui.py")]
-    paths.extend(p for p in sorted((ROOT / "src/visualreflex").rglob("*")) if p.suffix in {".py", ".svg"})
+    paths.extend(p for p in sorted((APP / "src/visualreflex").rglob("*")) if p.suffix in {".py", ".svg"})
     return {p.relative_to(ROOT).as_posix(): p.read_bytes() for p in paths}
 
 
@@ -58,7 +58,7 @@ def save(path, value):
 
 def virtual_display(run):
     # Pass an ASCII relative path. The platform plugin misreads a UTF-8 argv path.
-    check(Path.cwd().resolve() == ROOT, "저장소 루트에서 실행하세요.")
+    check(Path.cwd().resolve() in (APP, ROOT), "research-app 또는 저장소 루트에서 실행하세요.")
     for key in ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_RUNTIME_DIR"):
         folder = run / key
         folder.mkdir(mode=0o700)
@@ -68,7 +68,7 @@ def virtual_display(run):
     cfg = run / "offscreen.json"
     save(cfg, {"screens": [dict(name="Local", width=1440, height=900, logicalDpi=96,
                                 logicalBaseDpi=96, dpr=1.0, x=0, y=0)]})
-    app = QApplication(["tracking-ui", "-platform", f"offscreen:configfile={cfg.relative_to(ROOT)}"])
+    app = QApplication(["tracking-ui", "-platform", f"offscreen:configfile={os.path.relpath(cfg)}"])
     check(app.platformName() == "offscreen" and app.primaryScreen().size().toTuple() == (1440, 900),
           "가상 화면 구성을 확인하세요.")
     app.setOrganizationName("VisualReflex-Local-QA")
@@ -582,7 +582,7 @@ def main():
                   git=git("--no-optional-locks", "status", "--short", "--branch", "-uall"),
                   platform=platform.platform(), python=platform.python_version(), av=av.__version__,
                   qt=PySide6.__version__, opencv=cv2.__version__, numpy=np.__version__,
-                  command="QT_QPA_PLATFORM=offscreen PYTHONPATH=src .venv/bin/python -B scripts/check_tracking_ui.py")
+                  command="QT_QPA_PLATFORM=offscreen ./scripts/python scripts/check_tracking_ui.py")
     try:
         check(result["input_before"] == DIGEST, "원본 SHA-256 불일치")
         with (run / "events.jsonl").open("x") as log, (run / "qt.log").open("x") as qt:

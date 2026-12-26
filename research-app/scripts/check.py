@@ -15,14 +15,16 @@ import cv2
 import numpy as np
 import PySide6
 
-ROOT = Path(__file__).resolve().parents[1]
+APP = Path(__file__).resolve().parents[1]
+ROOT = APP.parent
 
 
 def sources():
-    names = ["README.md", ".gitignore", "pyproject.toml", "uv.lock", "AGENTS.md", "scripts/studio", "scripts/vr"]
-    paths = [ROOT / name for name in names]
-    for folder in ("src", "tests", "scripts", "docs", ".agents/skills"):
-        paths.extend(p for p in (ROOT / folder).rglob("*") if p.suffix in {".py", ".svg", ".md", ".json", ".yaml"}
+    paths = [ROOT / name for name in ("README.md", ".gitignore", "AGENTS.md", "scripts/studio", "scripts/vr")]
+    paths.extend(APP / name for name in ("README.md", "pyproject.toml", "uv.lock", "scripts/studio",
+                                          "scripts/vr", "scripts/python"))
+    for folder in (APP / "src", APP / "tests", APP / "scripts", APP / "docs", ROOT / ".agents/skills"):
+        paths.extend(p for p in folder.rglob("*") if p.suffix in {".py", ".svg", ".md", ".json", ".yaml"}
                      and p.is_file() and not p.is_symlink() and "__pycache__" not in p.parts)
     return {p.relative_to(ROOT).as_posix(): p.read_bytes() for p in sorted(paths) if p.is_file()}
 
@@ -54,12 +56,12 @@ def main():
     run.mkdir(parents=True)
     print("기록 폴더", run.relative_to(ROOT), flush=True)
     env = os.environ.copy()
-    env.update(PYTHONPATH=str(ROOT / "src"), QT_QPA_PLATFORM="offscreen",
+    env.update(PYTHONPATH=str(APP / "src"), QT_QPA_PLATFORM="offscreen",
                XDG_CONFIG_HOME=str(run / "config"))
     command = [sys.executable, "-B", "-W", "error", "-m", "unittest", "discover", "-s", "tests", "-v"]
-    info = {"run": run.name, **archive_sources(run), "command": [".venv/bin/python", *command[1:]]}
+    info = {"run": run.name, **archive_sources(run), "cwd": APP.name, "command": ["./scripts/python", *command[1:]]}
     with (run / "tests.log").open("x", encoding="utf-8") as log:
-        result = subprocess.run(command, cwd=ROOT, env=env, stdout=log, stderr=subprocess.STDOUT)
+        result = subprocess.run(command, cwd=APP, env=env, stdout=log, stderr=subprocess.STDOUT)
     info["exit"] = result.returncode
     info["changed_during_test"] = snapshot(sources()) != info["source_sha256"]
     (run / "run.json").write_text(json.dumps(info, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")

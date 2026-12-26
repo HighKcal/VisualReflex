@@ -5,7 +5,7 @@ description: VisualReflex 연구 데이터셋 구성·편향, 중복, 같은 사
 
 # 연구 데이터셋 구성과 검증
 
-저장소 루트에서 `./scripts/vr -p "$P" --json` 뒤에 명령을 붙인다. P는 프로젝트 폴더다. 조회와 계획은 프로젝트를 변경하지 않는다. 새 파일은 관리 폴더 밖에 둔다. 승인한 선별·판본·반입 작업만 `--apply`로 실행한다.
+저장소 루트 또는 research-app에서 `./scripts/vr -p "$P" --json` 뒤에 명령을 붙인다. P는 프로젝트 폴더다. 조회와 계획은 프로젝트를 변경하지 않는다. 새 파일은 관리 폴더 밖에 둔다. 승인한 선별·판본·반입 작업만 `--apply`로 실행한다.
 
 ## 현재 자료와 기존 판본을 구분한다
 
@@ -20,4 +20,4 @@ description: VisualReflex 연구 데이터셋 구성·편향, 중복, 같은 사
 3. 고정을 요청받았고 검사에 통과한 경우만 `dataset freeze PLAN --name NAME --apply`로 노출 이력을 남긴다. 출력은 `release check ID`, `release export ID --out NEW`, `release verify ID NEW --audit-frames`로 검증한다. `frame_audit`의 원본 시점 수, PNG 지문 수와 분할 간 중복을 구별한다. 같은 PNG는 검토 후보이며 물체·배경을 포함한 전체 계보 검사는 별도다. 파일 일치와 현재 사용 자격을 따로 보고한다. 실제 소비 시험에는 저장소의 `scripts/read_samples.py --help`를 확인한다.
 4. 복원은 로컬 보관본을 `./scripts/vr --json -p NEW release restore FOLDER --apply`로 **새** 프로젝트에 가져온 뒤 `project verify`와 판본별 대조까지 수행한다. 보관본에는 비공개·미승인·참조 자료도 있다. 연구용 사건표·COCO 반입은 검수 전 초안을 만들며 기존 분할 연결에 영향을 줄 수 있다.
 
-복합 작업, 계획 이동, 충돌 복구는 [판본 안내](../../../docs/CLI_DATASET.md)와 [CLI 안내](../../../docs/CLI.md)를 필요할 때만 읽는다. 판본 ID와 지문, 정책·시드, 누수 검사의 범위, 실제 산출물과 보류 항목을 보고한다.
+복합 작업, 계획 이동, 충돌 복구는 [판본 안내](../../../research-app/docs/CLI_DATASET.md)와 [CLI 안내](../../../research-app/docs/CLI.md)를 필요할 때만 읽는다. 판본 ID와 지문, 정책·시드, 누수 검사의 범위, 실제 산출물과 보류 항목을 보고한다.

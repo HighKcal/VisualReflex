@@ -39,8 +39,8 @@
 
 ## 재현과 범위
 
-저장소 루트의 전용 환경에서 아래 명령으로 목록 검사를 실행한다.
+`research-app`의 전용 환경에서 아래 명령으로 목록 검사를 실행한다.
 
 ~~~sh
-QT_QPA_PLATFORM=offscreen PYTHONPATH=src timeout 45 .venv/bin/python -B -m unittest discover -s tests -p test_catalog.py -v
+QT_QPA_PLATFORM=offscreen timeout 45 ./scripts/python -m unittest discover -s tests -p test_catalog.py -v
 ~~~
